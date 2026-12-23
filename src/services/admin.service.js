@@ -1,0 +1,1028 @@
+import bcrypt from 'bcryptjs';
+import { config } from '../config/index.js';
+import { ConflictError, NotFoundError, UnauthorizedError } from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
+import { normalizeKenyanPhone } from '../lib/normalizers.js';
+import { prisma } from '../lib/prisma.js';
+import { jobQueues } from '../jobs/queues.js';
+import {
+  getDefaultPasswordCandidates,
+  isUsingDefaultPasswordHash,
+  normalizeEffectiveRole,
+  signAdminToken,
+} from '../middleware/auth.js';
+import { billingService } from './billing.service.js';
+import { createMikrotikRouter } from './drivers/mikrotik.router.js';
+import { mpesaService } from './mpesa.js';
+import { routerService } from './router.js';
+import { sessionService } from './session.service.js';
+
+// Precomputed dummy bcrypt hash keeps login response timing constant when an email does not exist.
+const DUMMY_PASSWORD_HASH = '$2b$12$C6UzMDM.H6dfI/f/IKcEeO7H0x2sY8W8vG0z4J6pC4mN8lK9xP1qK';
+const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function toEatDateKey(date) {
+  const shifted = new Date(new Date(date).getTime() + EAT_OFFSET_MS);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function eatDayStartUtc(eatDateKey) {
+  const [y, m, d] = eatDateKey.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d) - EAT_OFFSET_MS);
+}
+
+function formatDayLabel(eatDateKey) {
+  const [y, m, d] = eatDateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+function escapeCsvCell(value) {
+  let str = value === null || value === undefined ? '' : String(value);
+  // Neutralize spreadsheet formula injection in exported CSV files.
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function sanitizeRouterRecord(record, liveStatus = null) {
+  const isMock = record.driver === 'mock';
+  const status = liveStatus
+    ? liveStatus.connected
+      ? 'ONLINE'
+      : 'OFFLINE'
+    : record.lastStatus || (isMock ? 'ONLINE' : 'UNKNOWN');
+
+  return {
+    id: record.id,
+    name: record.name,
+    driver: record.driver,
+    host: record.host,
+    port: record.port,
+    username: record.username || null,
+    hasPassword: Boolean(record.password),
+    useTls: Boolean(record.useTls),
+    hotspotServer: record.hotspotServer || 'all',
+    location: record.location || null,
+    isActive: Boolean(record.isActive),
+    status,
+    identity: liveStatus?.identity || null,
+    latencyMs: liveStatus?.latencyMs ?? record.lastLatencyMs ?? null,
+    activeUsersCount: liveStatus?.activeUsersCount ?? null,
+    profilesCount: liveStatus?.profilesCount ?? null,
+    lastCheckedAt: record.lastCheckedAt || (liveStatus ? new Date().toISOString() : null),
+    lastError: liveStatus?.error ?? record.lastError ?? null,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function buildDateRangeFilter(from, to) {
+  if (!from && !to) return undefined;
+  return {
+    ...(from ? { gte: from } : {}),
+    ...(to ? { lte: to } : {}),
+  };
+}
+
+function buildTransactionsWhere({
+  status,
+  phone,
+  macAddress,
+  mpesaReceiptNumber,
+  search,
+  from,
+  to,
+} = {}) {
+  const createdAt = buildDateRangeFilter(from, to);
+  const where = {
+    ...(status ? { status } : {}),
+    ...(phone ? { phone } : {}),
+    ...(macAddress ? { macAddress } : {}),
+    ...(mpesaReceiptNumber ? { mpesaReceiptNumber } : {}),
+    ...(createdAt ? { createdAt } : {}),
+  };
+
+  if (search) {
+    const trimmed = search.trim();
+    const normalizedPhone = normalizeKenyanPhone(trimmed);
+    const orClauses = [
+      { phone: { contains: trimmed, mode: 'insensitive' } },
+      { mpesaReceiptNumber: { contains: trimmed, mode: 'insensitive' } },
+      { macAddress: { contains: trimmed, mode: 'insensitive' } },
+      { checkoutRequestId: { contains: trimmed, mode: 'insensitive' } },
+    ];
+    if (normalizedPhone && normalizedPhone !== trimmed) {
+      orClauses.push({ phone: { contains: normalizedPhone, mode: 'insensitive' } });
+    }
+    where.OR = orClauses;
+  }
+
+  return where;
+}
+
+/**
+ * Administrative operations service: authentication, package management, transaction
+ * inspection & manual Daraja reconciliation, session ops, router diagnostics, and KPIs.
+ */
+export function createAdminService({
+  prismaClient = prisma,
+  mpesa = mpesaService,
+  billing = billingService,
+  sessions = sessionService,
+  router = routerService,
+  queues = jobQueues,
+  authConfig = config.auth,
+  probeMikrotik = null,
+  log = logger,
+} = {}) {
+  async function login({ email, password }) {
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const admin = await prismaClient.adminUser.findUnique({
+      where: { email: normalizedEmail },
+    });
+
+    const hashToCompare = admin?.passwordHash || DUMMY_PASSWORD_HASH;
+    const isPasswordValid = await bcrypt.compare(password, hashToCompare);
+
+    if (!admin || !admin.isActive || !isPasswordValid) {
+      throw new UnauthorizedError('Invalid email or password');
+    }
+
+    const usingDefaultPassword = getDefaultPasswordCandidates().includes(password);
+
+    const lastLoginAt = new Date();
+    await prismaClient.adminUser.update({
+      where: { id: admin.id },
+      data: { lastLoginAt },
+    });
+
+    const accessToken = signAdminToken(admin, authConfig);
+    const timeoutMins = Number(authConfig.sessionTimeoutMinutes || 60);
+    const sessionExpiresAt = new Date(Date.now() + timeoutMins * 60 * 1000).toISOString();
+
+    log.info({ adminId: admin.id, role: admin.role }, 'Admin authenticated');
+
+    return {
+      accessToken,
+      tokenType: 'Bearer',
+      expiresIn: authConfig.sessionTimeoutMinutes
+        ? `${authConfig.sessionTimeoutMinutes}m`
+        : authConfig.jwtExpiresIn,
+      sessionExpiresAt,
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        name: admin.name,
+        role: admin.role,
+        effectiveRole: normalizeEffectiveRole(admin.role),
+        lastLoginAt,
+        usingDefaultPassword,
+        mustChangePassword: usingDefaultPassword,
+      },
+    };
+  }
+
+  async function getProfile(adminId) {
+    const admin = await prismaClient.adminUser.findUnique({
+      where: { id: adminId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        isActive: true,
+        lastLoginAt: true,
+        createdAt: true,
+        passwordHash: true,
+      },
+    });
+
+    if (!admin) {
+      throw new NotFoundError('Admin account not found');
+    }
+
+    const usingDefaultPassword = await isUsingDefaultPasswordHash(admin.passwordHash);
+    const { passwordHash: _ignoredHash, ...safeProfile } = admin;
+
+    return {
+      ...safeProfile,
+      effectiveRole: normalizeEffectiveRole(admin.role),
+      usingDefaultPassword,
+      mustChangePassword: usingDefaultPassword,
+    };
+  }
+
+  async function changePassword(adminId, { currentPassword, newPassword }) {
+    const admin = await prismaClient.adminUser.findUnique({
+      where: { id: adminId },
+      select: {
+        id: true,
+        email: true,
+        passwordHash: true,
+        isActive: true,
+      },
+    });
+
+    if (!admin || !admin.isActive) {
+      throw new NotFoundError('Admin account not found');
+    }
+
+    const matchesCurrent = await bcrypt.compare(currentPassword, admin.passwordHash);
+    if (!matchesCurrent) {
+      throw new UnauthorizedError('Current password is incorrect');
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 12);
+    await prismaClient.adminUser.update({
+      where: { id: admin.id },
+      data: { passwordHash: newHash },
+    });
+
+    const usingDefaultPassword = getDefaultPasswordCandidates().includes(newPassword);
+    log.info({ adminId: admin.id }, 'Admin changed password');
+
+    return {
+      changed: true,
+      usingDefaultPassword,
+      mustChangePassword: usingDefaultPassword,
+    };
+  }
+
+  async function listAllPackages() {
+    return prismaClient.package.findMany({
+      orderBy: [{ sortOrder: 'asc' }, { priceKes: 'asc' }],
+    });
+  }
+
+  async function createPackage(data, { adminId } = {}) {
+    const created = await prismaClient.package.create({
+      data,
+    });
+
+    log.info({ adminId, packageId: created.id, code: created.code }, 'Admin created package');
+    return created;
+  }
+
+  async function updatePackage(packageId, data, { adminId } = {}) {
+    const existing = await prismaClient.package.findUnique({
+      where: { id: packageId },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      throw new NotFoundError('Package not found');
+    }
+
+    const updated = await prismaClient.package.update({
+      where: { id: packageId },
+      data,
+    });
+
+    log.info({ adminId, packageId: updated.id, code: updated.code }, 'Admin updated package');
+    return updated;
+  }
+
+  async function listTransactions({
+    status,
+    phone,
+    macAddress,
+    mpesaReceiptNumber,
+    search,
+    from,
+    to,
+    page = 1,
+    limit = 20,
+  } = {}) {
+    const where = buildTransactionsWhere({
+      status,
+      phone,
+      macAddress,
+      mpesaReceiptNumber,
+      search,
+      from,
+      to,
+    });
+
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      prismaClient.transaction.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          package: {
+            select: { id: true, code: true, name: true, durationMinutes: true },
+          },
+          session: {
+            select: { id: true, status: true, startsAt: true, expiresAt: true },
+          },
+        },
+      }),
+      prismaClient.transaction.count({ where }),
+    ]);
+
+    return {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async function exportTransactionsCsv(filters = {}) {
+    const where = buildTransactionsWhere(filters);
+    const rows = await prismaClient.transaction.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      take: 5000,
+      include: {
+        package: {
+          select: { code: true, name: true },
+        },
+        session: {
+          select: { status: true },
+        },
+      },
+    });
+
+    const header = [
+      'Time (ISO)',
+      'Phone',
+      'MAC Address',
+      'Package',
+      'Amount (KES)',
+      'M-Pesa Receipt',
+      'Status',
+      'Session Status',
+      'Result',
+    ];
+
+    const lines = [header.map(escapeCsvCell).join(',')];
+    for (const tx of rows) {
+      lines.push(
+        [
+          tx.createdAt ? new Date(tx.createdAt).toISOString() : '',
+          tx.phone,
+          tx.macAddress,
+          tx.package?.name || tx.package?.code || '',
+          tx.amountKes,
+          tx.mpesaReceiptNumber || '',
+          tx.status,
+          tx.session?.status || '',
+          tx.resultDesc || '',
+        ]
+          .map(escapeCsvCell)
+          .join(','),
+      );
+    }
+
+    return `${lines.join('\r\n')}\r\n`;
+  }
+
+  async function getTransactionDetail(transactionId) {
+    const transaction = await prismaClient.transaction.findUnique({
+      where: { id: transactionId },
+      include: {
+        customer: {
+          select: { id: true, phone: true, lastMacAddress: true, isBlocked: true },
+        },
+        package: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            priceKes: true,
+            durationMinutes: true,
+            routerProfileName: true,
+          },
+        },
+        session: {
+          select: {
+            id: true,
+            macAddress: true,
+            ipAddress: true,
+            routerUsername: true,
+            routerProfileName: true,
+            routerUserId: true,
+            durationMinutes: true,
+            status: true,
+            startsAt: true,
+            expiresAt: true,
+            endedAt: true,
+            provisionAttempts: true,
+            provisionError: true,
+            createdAt: true,
+          },
+        },
+        callbacks: {
+          orderBy: { receivedAt: 'asc' },
+        },
+      },
+    });
+
+    if (!transaction) {
+      throw new NotFoundError('Transaction not found');
+    }
+
+    return transaction;
+  }
+
+  async function reconcileTransaction(transactionId, { adminId } = {}) {
+    const transaction = await prismaClient.transaction.findUnique({
+      where: { id: transactionId },
+      select: { id: true, status: true, checkoutRequestId: true },
+    });
+
+    if (!transaction) {
+      throw new NotFoundError('Transaction not found');
+    }
+
+    if (transaction.status !== 'PENDING') {
+      throw new ConflictError(`Transaction is already ${transaction.status} and does not need reconciliation`);
+    }
+
+    if (!transaction.checkoutRequestId) {
+      throw new ConflictError('Transaction does not have a CheckoutRequestID to query');
+    }
+
+    const queryResult = await mpesa.queryStkStatus({
+      checkoutRequestId: transaction.checkoutRequestId,
+    });
+
+    if (queryResult.state !== 'SETTLED') {
+      return {
+        reconciled: false,
+        state: 'PENDING',
+        message: queryResult.resultDesc || 'Transaction is still pending on M-Pesa',
+      };
+    }
+
+    const settlement = await billing.settleTransaction({
+      checkoutRequestId: transaction.checkoutRequestId,
+      resultCode: queryResult.resultCode,
+      resultDesc: queryResult.resultDesc,
+      mpesaReceiptNumber: null,
+      paidAmount: null,
+      callbackId: null,
+      source: 'admin-reconcile',
+    });
+
+    log.info(
+      { adminId, transactionId, outcome: settlement.outcome, resultCode: queryResult.resultCode },
+      'Admin manually reconciled transaction via Daraja STK Query',
+    );
+
+    return {
+      reconciled: true,
+      state: 'SETTLED',
+      settlement,
+    };
+  }
+
+  async function listSessions({ status, macAddress, phone, page = 1, limit = 20 } = {}) {
+    const where = {
+      ...(status ? { status } : {}),
+      ...(macAddress ? { macAddress } : {}),
+      ...(phone ? { customer: { phone } } : {}),
+    };
+
+    const skip = (page - 1) * limit;
+
+    const [items, total] = await Promise.all([
+      prismaClient.session.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          transactionId: true,
+          macAddress: true,
+          ipAddress: true,
+          routerUsername: true,
+          routerProfileName: true,
+          routerUserId: true,
+          durationMinutes: true,
+          status: true,
+          startsAt: true,
+          expiresAt: true,
+          endedAt: true,
+          provisionAttempts: true,
+          provisionError: true,
+          createdAt: true,
+          customer: {
+            select: { id: true, phone: true },
+          },
+          package: {
+            select: { id: true, code: true, name: true },
+          },
+          transaction: {
+            select: { id: true, status: true, amountKes: true, mpesaReceiptNumber: true },
+          },
+        },
+      }),
+      prismaClient.session.count({ where }),
+    ]);
+
+    return {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  async function retryProvisionSession(sessionId, { adminId } = {}) {
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+      include: {
+        transaction: {
+          select: { id: true, status: true },
+        },
+      },
+    });
+
+    if (!session) {
+      throw new NotFoundError('Session not found');
+    }
+
+    if (session.transaction?.status !== 'PAID') {
+      throw new ConflictError('Cannot provision access for a transaction that is not PAID');
+    }
+
+    if (session.status !== 'PROVISIONING') {
+      throw new ConflictError(
+        `Session is currently ${session.status}; only PROVISIONING sessions can be retried`,
+      );
+    }
+
+    await queues.enqueueProvisionSession(
+      { sessionId: session.id, transactionId: session.transactionId },
+      { force: true },
+    );
+
+    log.info(
+      { adminId, sessionId: session.id, transactionId: session.transactionId },
+      'Admin re-enqueued session router provisioning',
+    );
+
+    return {
+      queued: true,
+      sessionId: session.id,
+      transactionId: session.transactionId,
+    };
+  }
+
+  async function revokeSession(sessionId, { adminId } = {}) {
+    const result = await sessions.revokeSession(sessionId);
+    log.info({ adminId, sessionId, revoked: result.revoked }, 'Admin revoked hotspot session');
+    return result;
+  }
+
+  async function getRouterStatus() {
+    const [status, profiles, activeSessions] = await Promise.all([
+      router.getStatus(),
+      router.listProfiles(),
+      router.listActiveSessions(),
+    ]);
+
+    return {
+      status,
+      profiles,
+      activeSessions,
+    };
+  }
+
+  async function ensureDefaultMockRouter() {
+    if (!prismaClient.router || router.driverName !== 'mock') return;
+    const existingMock = await prismaClient.router.findFirst({
+      where: { driver: 'mock' },
+      select: { id: true },
+    });
+    if (!existingMock) {
+      await prismaClient.router.create({
+        data: {
+          name: 'Local Mock Router',
+          driver: 'mock',
+          host: '127.0.0.1',
+          port: 8728,
+          hotspotServer: 'all',
+          location: 'Local Development',
+          isActive: true,
+          lastStatus: 'ONLINE',
+          lastLatencyMs: 0,
+          lastCheckedAt: new Date(),
+        },
+      });
+    }
+  }
+
+  async function listRouters() {
+    await ensureDefaultMockRouter();
+
+    const records = await prismaClient.router.findMany({
+      orderBy: [{ createdAt: 'asc' }],
+    });
+
+    let liveMockStatus = null;
+    if (router.driverName === 'mock' && records.some((r) => r.driver === 'mock')) {
+      liveMockStatus = await router.getStatus().catch(() => null);
+    }
+
+    return records.map((record) =>
+      sanitizeRouterRecord(record, record.driver === 'mock' ? liveMockStatus : null),
+    );
+  }
+
+  async function createRouter(data, { adminId } = {}) {
+    const existing = await prismaClient.router.findUnique({
+      where: { name: data.name },
+      select: { id: true },
+    });
+    if (existing) {
+      throw new ConflictError(`A router named "${data.name}" already exists`);
+    }
+
+    const created = await prismaClient.router.create({
+      data: {
+        name: data.name,
+        driver: data.driver,
+        host: data.host,
+        port: data.port,
+        username: data.username || null,
+        password: data.password || null,
+        useTls: data.useTls,
+        hotspotServer: data.hotspotServer,
+        location: data.location || null,
+        isActive: data.isActive,
+        lastStatus: data.driver === 'mock' ? 'ONLINE' : null,
+        lastLatencyMs: data.driver === 'mock' ? 0 : null,
+        lastCheckedAt: data.driver === 'mock' ? new Date() : null,
+      },
+    });
+
+    log.info({ adminId, routerId: created.id, driver: created.driver }, 'Admin created router');
+
+    const liveMockStatus =
+      created.driver === 'mock' && router.driverName === 'mock'
+        ? await router.getStatus().catch(() => null)
+        : null;
+    return sanitizeRouterRecord(created, liveMockStatus);
+  }
+
+  async function updateRouter(routerId, data, { adminId } = {}) {
+    const existing = await prismaClient.router.findUnique({
+      where: { id: routerId },
+    });
+    if (!existing) {
+      throw new NotFoundError('Router not found');
+    }
+
+    const updateData = { ...data };
+    // Never overwrite a saved password with an empty string when editing other fields.
+    if (updateData.password === '' || updateData.password === null) {
+      delete updateData.password;
+    }
+
+    const updated = await prismaClient.router.update({
+      where: { id: routerId },
+      data: updateData,
+    });
+
+    log.info({ adminId, routerId: updated.id, driver: updated.driver }, 'Admin updated router');
+
+    const liveMockStatus =
+      updated.driver === 'mock' && router.driverName === 'mock'
+        ? await router.getStatus().catch(() => null)
+        : null;
+    return sanitizeRouterRecord(updated, liveMockStatus);
+  }
+
+  async function testRouterConnection(routerId, { adminId } = {}) {
+    const record = await prismaClient.router.findUnique({
+      where: { id: routerId },
+    });
+    if (!record) {
+      throw new NotFoundError('Router not found');
+    }
+
+    const startedAt = Date.now();
+    let testResult;
+
+    if (record.driver === 'mock') {
+      const live = await router.getStatus();
+      testResult = {
+        connected: Boolean(live.connected),
+        status: live.connected ? 'ONLINE' : 'OFFLINE',
+        driver: 'mock',
+        identity: live.identity || 'Mock-MikroTik-Dev',
+        latencyMs: live.latencyMs ?? Date.now() - startedAt,
+        activeUsersCount: live.activeUsersCount ?? 0,
+        profilesCount: live.profilesCount ?? 0,
+        error: null,
+      };
+    } else {
+      try {
+        const probeFn =
+          probeMikrotik ||
+          (async (cfg) => {
+            const client = createMikrotikRouter({ routerConfig: cfg, log });
+            return client.getStatus();
+          });
+
+        const live = await probeFn({
+          driver: 'mikrotik',
+          host: record.host,
+          port: record.port,
+          user: record.username || '',
+          password: record.password || '',
+          tls: record.useTls,
+          timeoutSeconds: 3,
+          hotspotServer: record.hotspotServer || 'all',
+        });
+
+        testResult = {
+          connected: Boolean(live.connected),
+          status: live.connected ? 'ONLINE' : 'OFFLINE',
+          driver: 'mikrotik',
+          identity: live.identity || record.host,
+          latencyMs: live.latencyMs ?? Date.now() - startedAt,
+          activeUsersCount: live.activeUsersCount ?? 0,
+          profilesCount: live.profilesCount ?? 0,
+          error: live.connected ? null : live.error || 'Router did not respond',
+        };
+      } catch (error) {
+        testResult = {
+          connected: false,
+          status: 'OFFLINE',
+          driver: 'mikrotik',
+          identity: record.host,
+          latencyMs: Date.now() - startedAt,
+          activeUsersCount: null,
+          profilesCount: null,
+          error: error.message || 'Unable to connect to MikroTik router',
+        };
+      }
+    }
+
+    const checkedAt = new Date();
+    const updated = await prismaClient.router.update({
+      where: { id: record.id },
+      data: {
+        lastStatus: testResult.status,
+        lastLatencyMs: testResult.latencyMs,
+        lastCheckedAt: checkedAt,
+        lastError: testResult.error,
+      },
+    });
+
+    log.info(
+      { adminId, routerId: record.id, status: testResult.status, latencyMs: testResult.latencyMs },
+      'Admin tested router connection',
+    );
+
+    return {
+      router: sanitizeRouterRecord(updated, testResult),
+      test: testResult,
+    };
+  }
+
+  async function getStatsSummary({ from, to } = {}) {
+    const createdAt = buildDateRangeFilter(from, to);
+    const txWhere = createdAt ? { createdAt } : {};
+    const now = new Date();
+
+    const todayKey = toEatDateKey(now);
+    const dayKeys = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      dayKeys.push(toEatDateKey(new Date(now.getTime() - offset * DAY_MS)));
+    }
+    const sevenDaysStart = eatDayStartUtc(dayKeys[0]);
+
+    const [
+      paidAgg,
+      pendingCount,
+      failedCount,
+      liveActiveSessions,
+      provisioningSessions,
+      activeSessions,
+      expiredSessions,
+      revokedSessions,
+      recentWeekTxs,
+    ] = await Promise.all([
+      prismaClient.transaction.aggregate({
+        where: { ...txWhere, status: 'PAID' },
+        _sum: { amountKes: true },
+        _count: { _all: true },
+      }),
+      prismaClient.transaction.count({ where: { ...txWhere, status: 'PENDING' } }),
+      prismaClient.transaction.count({ where: { ...txWhere, status: 'FAILED' } }),
+      prismaClient.session.count({
+        where: {
+          status: 'ACTIVE',
+          OR: [{ expiresAt: { gt: now } }, { expiresAt: null }],
+        },
+      }),
+      prismaClient.session.count({ where: { status: 'PROVISIONING' } }),
+      prismaClient.session.count({ where: { status: 'ACTIVE' } }),
+      prismaClient.session.count({ where: { status: 'EXPIRED' } }),
+      prismaClient.session.count({ where: { status: 'REVOKED' } }),
+      prismaClient.transaction.findMany({
+        where: { createdAt: { gte: sevenDaysStart } },
+        take: 10000,
+      }),
+    ]);
+
+    const buckets = new Map(
+      dayKeys.map((date) => [
+        date,
+        {
+          date,
+          label: formatDayLabel(date),
+          revenueKes: 0,
+          successfulPayments: 0,
+          pendingPayments: 0,
+          failedPayments: 0,
+        },
+      ]),
+    );
+
+    for (const tx of recentWeekTxs) {
+      const key = toEatDateKey(tx.createdAt);
+      const bucket = buckets.get(key);
+      if (!bucket) continue;
+      if (tx.status === 'PAID') {
+        bucket.revenueKes += Number(tx.amountKes) || 0;
+        bucket.successfulPayments += 1;
+      } else if (tx.status === 'PENDING') {
+        bucket.pendingPayments += 1;
+      } else if (tx.status === 'FAILED') {
+        bucket.failedPayments += 1;
+      }
+    }
+
+    const last7Days = dayKeys.map((date) => {
+      const b = buckets.get(date);
+      return {
+        date: b.date,
+        label: b.label,
+        revenueKes: b.revenueKes,
+        successfulPayments: b.successfulPayments,
+      };
+    });
+
+    const todayBucket = buckets.get(todayKey) || {
+      date: todayKey,
+      revenueKes: 0,
+      successfulPayments: 0,
+      pendingPayments: 0,
+      failedPayments: 0,
+    };
+
+    let weekRevenueKes = 0;
+    let weekPaid = 0;
+    let weekFailed = 0;
+    let weekPending = 0;
+    for (const bucket of buckets.values()) {
+      weekRevenueKes += bucket.revenueKes;
+      weekPaid += bucket.successfulPayments;
+      weekFailed += bucket.failedPayments;
+      weekPending += bucket.pendingPayments;
+    }
+
+    // Real router online/offline counts
+    let routerSummary = { total: 0, online: 0, offline: 0 };
+    if (prismaClient.router) {
+      const routersList = await listRouters();
+      const onlineCount = routersList.filter((r) => r.status === 'ONLINE').length;
+      const offlineCount = routersList.filter((r) => r.status === 'OFFLINE').length;
+      routerSummary = {
+        total: routersList.length,
+        online: onlineCount,
+        offline: offlineCount,
+      };
+    } else {
+      const live = await router.getStatus().catch(() => null);
+      if (live) {
+        routerSummary = {
+          total: 1,
+          online: live.connected ? 1 : 0,
+          offline: live.connected ? 0 : 1,
+        };
+      }
+    }
+
+    const paidCount = paidAgg._count._all;
+    const totalTransactions = paidCount + pendingCount + failedCount;
+    const settledCount = paidCount + failedCount;
+    const conversionRatePercent =
+      settledCount > 0 ? Number(((paidCount / settledCount) * 100).toFixed(2)) : 0;
+
+    return {
+      range: {
+        from: from ? from.toISOString() : null,
+        to: to ? to.toISOString() : null,
+      },
+      today: {
+        date: todayBucket.date,
+        revenueKes: todayBucket.revenueKes,
+        successfulPayments: todayBucket.successfulPayments,
+        pendingPayments: todayBucket.pendingPayments,
+        failedPayments: todayBucket.failedPayments,
+      },
+      thisWeek: {
+        revenueKes: weekRevenueKes,
+        successfulPayments: weekPaid,
+        failedPayments: weekFailed,
+        pendingPayments: weekPending,
+      },
+      last7Days,
+      routers: routerSummary,
+      revenue: {
+        totalKes: paidAgg._sum.amountKes ?? 0,
+        paidTransactions: paidCount,
+      },
+      transactions: {
+        total: totalTransactions,
+        pending: pendingCount,
+        paid: paidCount,
+        failed: failedCount,
+        conversionRatePercent,
+      },
+      sessions: {
+        liveActive: liveActiveSessions,
+        provisioning: provisioningSessions,
+        active: activeSessions,
+        expired: expiredSessions,
+        revoked: revokedSessions,
+      },
+    };
+  }
+
+  async function getSystemInfo() {
+    let adminCounts = { total: 0, active: 0, owners: 0, staff: 0 };
+    if (prismaClient.adminUser?.findMany) {
+      const admins = await prismaClient.adminUser.findMany({
+        select: { role: true, isActive: true },
+      });
+      adminCounts = {
+        total: admins.length,
+        active: admins.filter((a) => a.isActive).length,
+        owners: admins.filter((a) => a.isActive && normalizeEffectiveRole(a.role) === 'OWNER').length,
+        staff: admins.filter((a) => a.isActive && normalizeEffectiveRole(a.role) === 'STAFF').length,
+      };
+    }
+
+    return {
+      environment: config.nodeEnv,
+      routerDriver: router.driverName || config.routerDriver,
+      mpesaEnv: config.mpesa.env,
+      mpesaConfigured: Boolean(mpesa?.isConfigured?.()),
+      workersEnabled: config.enableWorkers,
+      sessionTimeoutMinutes: authConfig.sessionTimeoutMinutes || config.auth.sessionTimeoutMinutes,
+      portalBrandName: config.portal.brandName,
+      adminCounts,
+    };
+  }
+
+  return {
+    login,
+    getProfile,
+    changePassword,
+    listAllPackages,
+    createPackage,
+    updatePackage,
+    listTransactions,
+    exportTransactionsCsv,
+    getTransactionDetail,
+    reconcileTransaction,
+    listSessions,
+    retryProvisionSession,
+    revokeSession,
+    getRouterStatus,
+    listRouters,
+    createRouter,
+    updateRouter,
+    testRouterConnection,
+    getStatsSummary,
+    getSystemInfo,
+  };
+}
+
+export const adminService = createAdminService();
+export default adminService;

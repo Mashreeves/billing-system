@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+admin/dist/
+
+# Environment & secrets (never commit real secrets)
+.env
+.env.local
+.env.*.local
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Test & coverage
+coverage/
+
+# Local portable tools (e.g. portable Redis binaries)
+tools/
+.dev-pids.json
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

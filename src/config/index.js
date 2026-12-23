@@ -1,0 +1,338 @@
+import dotenv from 'dotenv';
+import { z } from 'zod';
+
+dotenv.config();
+
+const optionalNonEmptyString = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().trim().min(1).optional(),
+);
+
+const optionalCallbackSecret = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().trim().min(16, 'MPESA_CALLBACK_SECRET must be at least 16 characters long').optional(),
+);
+
+const optionalJwtSecret = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().min(32, 'JWT_SECRET must be at least 32 characters long').optional(),
+);
+
+const optionalUrlString = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().trim().url().optional(),
+);
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    HOST: z.string().min(1).default('0.0.0.0'),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .optional(),
+    CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
+    TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+    ENABLE_WORKERS: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+
+    DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
+    REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
+
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(60),
+    PAYMENT_IP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    PAYMENT_IP_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(20),
+    PAYMENT_PHONE_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    PAYMENT_PHONE_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(5),
+    AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
+    AUTH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(10),
+    VOUCHER_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
+    VOUCHER_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(5),
+    RECOVERY_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(300_000),
+    RECOVERY_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(10),
+    DEVICE_SWITCH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
+    DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(5),
+
+    // Single-device binding & SMS-verified switch-device policy (R1 / R2)
+    DEVICE_SWITCH_MAX_PER_SESSION: z.coerce.number().int().min(0).max(10).default(1),
+    DEVICE_SWITCH_COOLDOWN_SECONDS: z.coerce.number().int().min(0).max(86400).default(300),
+    DEVICE_SWITCH_OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+    DEVICE_SWITCH_OTP_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(5),
+
+    // SMS provider interface (used by device-switch OTPs, tether alerts, expiry reminders)
+    SMS_PROVIDER: z.enum(['log', 'africastalking', 'webhook']).default('log'),
+    SMS_SENDER_ID: optionalNonEmptyString,
+    AFRICASTALKING_USERNAME: optionalNonEmptyString,
+    AFRICASTALKING_API_KEY: optionalNonEmptyString,
+    AFRICASTALKING_SANDBOX: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    SMS_WEBHOOK_URL: optionalUrlString,
+    SMS_WEBHOOK_TOKEN: optionalNonEmptyString,
+    SMS_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+
+    // Captive portal operator branding (configurable per deployment, never hard-coded)
+    PORTAL_BRAND_NAME: z.string().trim().min(1).max(80).default('WiFi Hotspot'),
+    PORTAL_LOGO_PATH: z
+      .string()
+      .trim()
+      .regex(/^\/[A-Za-z0-9/_.-]+$/, 'PORTAL_LOGO_PATH must be a safe local path starting with /')
+      .default('/portal/logo.svg'),
+    PORTAL_ACCENT_COLOR: z
+      .string()
+      .trim()
+      .regex(/^#[0-9A-Fa-f]{6}$/, 'PORTAL_ACCENT_COLOR must be a 6-digit hex color like #0f9d58')
+      .default('#0f9d58'),
+    PORTAL_SUPPORT_PHONE: z.preprocess(
+      (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+      z.string().trim().max(40).optional(),
+    ),
+
+    // M-Pesa Daraja configuration (sandbox first, live-ready via MPESA_ENV=production)
+    MPESA_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
+    MPESA_CONSUMER_KEY: optionalNonEmptyString,
+    MPESA_CONSUMER_SECRET: optionalNonEmptyString,
+    MPESA_TRANSACTION_TYPE: z
+      .enum(['CustomerPayBillOnline', 'CustomerBuyGoodsOnline'])
+      .default('CustomerPayBillOnline'),
+    MPESA_SHORTCODE: z.string().trim().min(1).default('174379'),  
+    MPESA_PARTY_B: optionalNonEmptyString,
+    MPESA_PASSKEY: optionalNonEmptyString,
+    MPESA_CALLBACK_BASE_URL: optionalUrlString,
+    // Backwards-compatible fallback if an older .env defines MPESA_CALLBACK_URL directly
+    MPESA_CALLBACK_URL: optionalUrlString,
+    MPESA_CALLBACK_SECRET: optionalCallbackSecret,
+    MPESA_CALLBACK_ALLOWED_IPS: z.string().optional().default(''),
+    MPESA_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
+    STK_RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
+    STK_PENDING_STALE_MS: z.coerce.number().int().positive().default(120_000),
+    STK_PENDING_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
+
+    // Router integration (select "mock" for local dev without hardware, "mikrotik" for RouterOS)
+    ROUTER_DRIVER: z.enum(['mock', 'mikrotik']).default('mock'),
+    MIKROTIK_HOST: optionalNonEmptyString,
+    MIKROTIK_PORT: z.coerce.number().int().min(1).max(65535).default(8728),
+    MIKROTIK_USER: optionalNonEmptyString,
+    MIKROTIK_PASSWORD: optionalNonEmptyString,
+    MIKROTIK_TLS: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
+    MIKROTIK_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(10),
+    MIKROTIK_HOTSPOT_SERVER: z.string().trim().min(1).default('all'),
+    RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(120_000),
+
+    // Admin JWT auth & httpOnly cookie session
+    JWT_SECRET: optionalJwtSecret,
+    JWT_EXPIRES_IN: z.string().trim().min(1).default('8h'),
+    ADMIN_SESSION_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+    ADMIN_COOKIE_SECURE: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true')),
+  })
+  .superRefine((env, ctx) => {
+    // In production, refuse to start without complete M-Pesa and JWT secrets.
+    if (env.NODE_ENV === 'production') {
+      const requiredInProd = [
+        'MPESA_CONSUMER_KEY',
+        'MPESA_CONSUMER_SECRET',
+        'MPESA_PASSKEY',
+        'MPESA_CALLBACK_SECRET',
+        'JWT_SECRET',
+      ];
+      for (const key of requiredInProd) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} is required in production`,
+          });
+        }
+      }
+      if (!env.MPESA_CALLBACK_BASE_URL && !env.MPESA_CALLBACK_URL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['MPESA_CALLBACK_BASE_URL'],
+          message: 'MPESA_CALLBACK_BASE_URL is required in production',
+        });
+      }
+    }
+
+    // Fail fast if real MikroTik driver is enabled without connection credentials.
+    if (env.ROUTER_DRIVER === 'mikrotik') {
+      const requiredForMikrotik = ['MIKROTIK_HOST', 'MIKROTIK_USER', 'MIKROTIK_PASSWORD'];
+      for (const key of requiredForMikrotik) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} is required when ROUTER_DRIVER=mikrotik`,
+          });
+        }
+      }
+    }
+
+    // Fail fast when a real SMS provider is selected without its credentials.
+    if (env.SMS_PROVIDER === 'africastalking') {
+      for (const key of ['AFRICASTALKING_USERNAME', 'AFRICASTALKING_API_KEY']) {
+        if (!env[key]) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} is required when SMS_PROVIDER=africastalking`,
+          });
+        }
+      }
+    }
+    if (env.SMS_PROVIDER === 'webhook' && !env.SMS_WEBHOOK_URL) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['SMS_WEBHOOK_URL'],
+        message: 'SMS_WEBHOOK_URL is required when SMS_PROVIDER=webhook',
+      });
+    }
+  });
+
+/**
+ * Parse and freeze environment configuration. Fails fast on boot if any
+ * required variable is missing or malformed without printing secret values.
+ */
+export function loadConfig(rawEnv = process.env) {
+  const result = envSchema.safeParse(rawEnv);
+
+  if (!result.success) {
+    const details = result.error.issues
+      .map((issue) => `  - ${issue.path.join('.') || 'ENV'}: ${issue.message}`)
+      .join('\n');
+    throw new Error(`Invalid environment configuration:\n${details}`);
+  }
+
+  const env = result.data;
+  const defaultLogLevel =
+    env.NODE_ENV === 'test' ? 'silent' : env.NODE_ENV === 'production' ? 'info' : 'debug';
+
+  const corsOrigins =
+    env.CORS_ORIGIN.trim() === '*'
+      ? '*'
+      : env.CORS_ORIGIN.split(',')
+          .map((origin) => origin.trim())
+          .filter(Boolean);
+
+  const callbackAllowedIps = env.MPESA_CALLBACK_ALLOWED_IPS.split(',')
+    .map((ip) => ip.trim())
+    .filter(Boolean);
+
+  const mpesaBaseUrl =
+    env.MPESA_ENV === 'production'
+      ? 'https://api.safaricom.co.ke'
+      : 'https://sandbox.safaricom.co.ke';
+
+  const callbackBaseUrl = env.MPESA_CALLBACK_BASE_URL
+    ? env.MPESA_CALLBACK_BASE_URL.replace(/\/+$/, '')
+    : '';
+
+  return Object.freeze({
+    nodeEnv: env.NODE_ENV,
+    isDev: env.NODE_ENV === 'development',
+    isProd: env.NODE_ENV === 'production',
+    isTest: env.NODE_ENV === 'test',
+    port: env.PORT,
+    host: env.HOST,
+    logLevel: env.LOG_LEVEL ?? defaultLogLevel,
+    corsOrigins,
+    trustProxy: env.TRUST_PROXY,
+    enableWorkers: env.ENABLE_WORKERS,
+    databaseUrl: env.DATABASE_URL,
+    redisUrl: env.REDIS_URL,
+    rateLimit: Object.freeze({
+      windowMs: env.RATE_LIMIT_WINDOW_MS,
+      maxRequests: env.RATE_LIMIT_MAX_REQUESTS,
+      paymentIpWindowMs: env.PAYMENT_IP_RATE_LIMIT_WINDOW_MS,
+      paymentIpMaxRequests: env.PAYMENT_IP_RATE_LIMIT_MAX_REQUESTS,
+      paymentPhoneWindowMs: env.PAYMENT_PHONE_RATE_LIMIT_WINDOW_MS,
+      paymentPhoneMaxRequests: env.PAYMENT_PHONE_RATE_LIMIT_MAX_REQUESTS,
+      authWindowMs: env.AUTH_RATE_LIMIT_WINDOW_MS,
+      authMaxRequests: env.AUTH_RATE_LIMIT_MAX_REQUESTS,
+      voucherWindowMs: env.VOUCHER_RATE_LIMIT_WINDOW_MS,
+      voucherMaxRequests: env.VOUCHER_RATE_LIMIT_MAX_REQUESTS,
+      recoveryWindowMs: env.RECOVERY_RATE_LIMIT_WINDOW_MS,
+      recoveryMaxRequests: env.RECOVERY_RATE_LIMIT_MAX_REQUESTS,
+      deviceSwitchWindowMs: env.DEVICE_SWITCH_RATE_LIMIT_WINDOW_MS,
+      deviceSwitchMaxRequests: env.DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS,
+    }),
+    deviceSwitch: Object.freeze({
+      maxPerSession: env.DEVICE_SWITCH_MAX_PER_SESSION,
+      cooldownSeconds: env.DEVICE_SWITCH_COOLDOWN_SECONDS,
+      otpTtlSeconds: env.DEVICE_SWITCH_OTP_TTL_SECONDS,
+      otpMaxAttempts: env.DEVICE_SWITCH_OTP_MAX_ATTEMPTS,
+    }),
+    sms: Object.freeze({
+      provider: env.SMS_PROVIDER,
+      senderId: env.SMS_SENDER_ID ?? '',
+      africasTalkingUsername: env.AFRICASTALKING_USERNAME ?? '',
+      africasTalkingApiKey: env.AFRICASTALKING_API_KEY ?? '',
+      africasTalkingSandbox: env.AFRICASTALKING_SANDBOX,
+      webhookUrl: env.SMS_WEBHOOK_URL ?? '',
+      webhookToken: env.SMS_WEBHOOK_TOKEN ?? '',
+      httpTimeoutMs: env.SMS_HTTP_TIMEOUT_MS,
+    }),
+    portal: Object.freeze({
+      brandName: env.PORTAL_BRAND_NAME,
+      logoPath: env.PORTAL_LOGO_PATH,
+      accentColor: env.PORTAL_ACCENT_COLOR,
+      supportPhone: env.PORTAL_SUPPORT_PHONE ?? '',
+    }),
+    mpesa: Object.freeze({
+      env: env.MPESA_ENV,
+      baseUrl: mpesaBaseUrl,
+      consumerKey: env.MPESA_CONSUMER_KEY ?? '',
+      consumerSecret: env.MPESA_CONSUMER_SECRET ?? '',
+      transactionType: env.MPESA_TRANSACTION_TYPE,
+      shortcode: env.MPESA_SHORTCODE,
+      partyB: env.MPESA_PARTY_B ?? env.MPESA_SHORTCODE,
+      passkey: env.MPESA_PASSKEY ?? '',
+      callbackBaseUrl,
+      callbackUrl: env.MPESA_CALLBACK_URL ?? '',
+      callbackSecret: env.MPESA_CALLBACK_SECRET ?? '',
+      callbackAllowedIps: Object.freeze(callbackAllowedIps),
+      httpTimeoutMs: env.MPESA_HTTP_TIMEOUT_MS,
+      stkReconcileIntervalMs: env.STK_RECONCILE_INTERVAL_MS,
+      stkPendingStaleMs: env.STK_PENDING_STALE_MS,
+      stkPendingTimeoutMs: env.STK_PENDING_TIMEOUT_MS,
+    }),
+    routerDriver: env.ROUTER_DRIVER,
+    router: Object.freeze({
+      driver: env.ROUTER_DRIVER,
+      host: env.MIKROTIK_HOST ?? '',
+      port: env.MIKROTIK_PORT,
+      user: env.MIKROTIK_USER ?? '',
+      password: env.MIKROTIK_PASSWORD ?? '',
+      tls: env.MIKROTIK_TLS,
+      timeoutSeconds: env.MIKROTIK_TIMEOUT_SECONDS,
+      hotspotServer: env.MIKROTIK_HOTSPOT_SERVER,
+      reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
+    }),
+    auth: Object.freeze({
+      jwtSecret: env.JWT_SECRET ?? '',
+      jwtExpiresIn: env.JWT_EXPIRES_IN,
+      sessionTimeoutMinutes: env.ADMIN_SESSION_TIMEOUT_MINUTES,
+      cookieSecure: env.ADMIN_COOKIE_SECURE ?? env.NODE_ENV === 'production',
+    }),
+  });
+}
+
+let cachedConfig;
+try {
+  cachedConfig = loadConfig();
+} catch (error) {
+  console.error(error.message);
+  process.exit(1);
+}
+
+export const config = cachedConfig;
+export default config;

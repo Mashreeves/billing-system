@@ -1,0 +1,410 @@
+# WiFi Billing System
+
+Production-grade prepaid WiFi hotspot billing backend built with Node.js (ES Modules), Express, PostgreSQL + Prisma, Redis + BullMQ, Socket.IO, M-Pesa Daraja STK Push, and MikroTik RouterOS (`node-routeros`).
+
+Users connect to a MikroTik hotspot, get redirected to a captive portal, pick a prepaid package, pay via M-Pesa STK Push, and automatically receive router-enforced internet access for the paid duration.
+
+---
+
+## Implemented Architecture (Phases 1–4 Complete)
+
+- **Phase 1 — Foundation**: Express app, Zod-validated fail-fast config loader, Docker Compose (PostgreSQL 16 + Redis 7), complete Prisma schema (`Package`, `Customer`, `Transaction`, `PaymentCallback`, `Session`, `AdminUser`), initial SQL migration, idempotent seed script, Pino structured logging with secret redaction, Helmet, tiered rate limiting, and central error handling.
+- **Phase 2 — M-Pesa Payments & Live Status**: Isolated Daraja adapter (`src/services/mpesa.js`) with Redis/memory single-flight OAuth caching, Kenyan phone & MAC normalizers, append-only raw callback auditing (`payment_callbacks`), multi-layer idempotent settlement (`SELECT ... FOR UPDATE` + unique `checkout_request_id` + unique `sessions.transaction_id`), callback secret/IP guard, BullMQ delayed `stk-query` fallback worker, and Socket.IO transaction status rooms.
+- **Phase 3 — Router Control & Sessions**: Isolated router interface (`src/services/router.js`) with MikroTik `node-routeros` driver and hardware-free mock driver (`ROUTER_DRIVER=mock|mikrotik`), session orchestration (`src/services/session.service.js`), BullMQ `provision` + periodic `reconcile` workers, active MAC lookup, and receipt-verified MAC-change reconnect.
+- **Phase 4 — Admin Operations API**: HS256 JWT authentication with live DB revocation checks, RBAC (`SUPER_ADMIN`, `OPERATOR`, `VIEWER`), package CRUD, filterable/paginated transaction ledger & raw callback forensics, manual Daraja STK Query reconciliation, session retry-provision & immediate revoke, router diagnostics, and revenue/conversion KPIs.
+- **Web UIs & MikroTik Deployment Assets**:
+  - **Captive Portal** (`/portal/`, with `/` redirecting cleanly while preserving MikroTik query params): Mobile-first, zero-CDN UI with live Socket.IO payment stepper, HTTP polling fallback, MikroTik `link-login-only` auto-login, active session countdown, receipt reconnect, and local dev mode.
+  - **Admin Dashboard** (`/admin/`): Operations console with JWT login, role-aware RBAC controls, KPI cards, package create/edit modal, transaction forensics & reconciliation, session retry/revoke, and live router diagnostics.
+  - **MikroTik Deployment** (`mikrotik/`): Ready-to-import RouterOS script (`hotspot-setup.rsc`) configuring least-privilege API user, all 4 hotspot profiles, login methods, and walled garden rules, plus replacement `hotspot-html/login.html` & `alogin.html` templates (see `mikrotik/README.md`).
+
+---
+
+## Prerequisites
+
+- **Node.js** `20+` (ES Modules)
+- **Docker** & **Docker Compose** (for local PostgreSQL 16 and Redis 7)
+- **Safaricom Daraja Sandbox Account** + public tunnel (e.g., `ngrok`) for testing live STK Push callbacks
+- **MikroTik RouterOS** (optional during local dev — set `ROUTER_DRIVER=mock` to develop without hardware)
+
+---
+
+## Local Setup
+
+### 1. Install dependencies
+
+```bash
+npm install
+```
+
+### 2. Create your `.env` file
+
+Copy the template and review values (defaults match `docker-compose.yml` and use `ROUTER_DRIVER=mock`):
+
+```bash
+# macOS / Linux / Git Bash
+cp .env.example .env
+
+# Windows PowerShell
+Copy-Item .env.example .env
+```
+
+> Never commit `.env` or real M-Pesa, MikroTik, or JWT credentials to version control.
+
+### 3. Start PostgreSQL and Redis
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+### 4. Generate Prisma client, apply migrations, and seed sample packages
+
+```bash
+npm run db:generate
+npm run db:migrate:deploy
+npm run db:seed
+```
+
+The seed script is idempotent and creates 4 sample Kenyan WiFi packages (`1HR`, `3HR`, `1DAY`, `1WK`) with matching MikroTik profile names (`pkg-1hr-5m`, `pkg-3hr-5m`, `pkg-1day-10m`, `pkg-1wk-10m`), plus a bootstrap `SUPER_ADMIN` user when `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` are set in `.env`.
+
+### 5. Run the API server
+
+```bash
+# Development (auto-reloads on file changes)
+npm run dev
+
+# Production
+npm start
+```
+
+---
+
+## Switching Between Mock Router and MikroTik Hardware
+
+- **Local development (no hardware)**: keep `ROUTER_DRIVER=mock` in `.env`. The in-memory mock driver simulates hotspot users, profiles, active sessions, MAC binding updates, and uptime expiry while logging every action via Pino.
+- **Production / MikroTik lab**: set `ROUTER_DRIVER=mikrotik` along with `MIKROTIK_HOST`, `MIKROTIK_PORT` (`8728` API / `8729` API-SSL), `MIKROTIK_USER`, `MIKROTIK_PASSWORD`, and `MIKROTIK_TLS`. Configure matching `/ip/hotspot/user/profile` profiles on MikroTik for each package's `routerProfileName` so RouterOS enforces bandwidth, `shared-users`, `idle-timeout`, and `limit-uptime` directly in hardware.
+
+---
+
+## API Reference
+
+### Public Captive Portal & Webhooks
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | PostgreSQL + Redis readiness check (`200 ok` / `503 degraded`) |
+| `GET` | `/api/packages` | List active WiFi packages (omits speed fields unless `showSpeedOnPortal` is ON) |
+| `POST` | `/api/payments/stk-push` | Initiate M-Pesa STK Push for a package (`{ packageId, phone, mac, acceptedTerms? }`, per-IP + per-phone rate limits) |
+| `POST` | `/api/payments/hourly-stk-push` | Optional custom "Buy by the hour" STK Push (`{ hours, phone, mac, acceptedTerms? }`; server validates hour limits & computes whole KES price) |
+| `POST` | `/api/mpesa/callback/:secret` | Safaricom Daraja webhook (secret-guarded, raw-archived, idempotent) |
+| `GET` | `/api/payments/:transactionId/status` | Polling fallback returning `PENDING` / `PAID` / `FAILED` and `session` info when paid |
+| `GET` | `/api/sessions/current?mac=...` | Check active/provisioning session for a device MAC |
+| `GET` | `/api/portal/status?mac=...&ip=...` | R2 automatic portal state lookup (`ACTIVE`, `PROVISIONING` with auto-retry, `PENDING`, or `NONE`) |
+| `POST` | `/api/portal/recover` | R2 "I already paid" lookup by phone or M-Pesa receipt (rate-limited; refuses other MAC with `409 SESSION_BOUND_TO_OTHER_DEVICE`) |
+| `POST` | `/api/sessions/switch-device/request` | R1 Step 1: verify payer phone, enforce switch limit & cool-down, send 6-digit SMS OTP |
+| `POST` | `/api/sessions/switch-device/verify` | R1 Step 2: verify 6-digit SMS OTP, move router MAC binding, write `DeviceSwitchAudit` |
+| `POST` | `/api/sessions/reconnect` | Backwards-compatible receipt-verified MAC reconnect (writes `DeviceSwitchAudit`) |
+
+### Admin API (`/api/admin/*`)
+All admin endpoints accept either the `wifi_admin_session` `httpOnly` cookie (used by the React dashboard) or an `Authorization: Bearer <JWT>` header. Cookie-authenticated state-changing requests (`POST`, `PATCH`, `PUT`, `DELETE`) also require the double-submit `X-CSRF-Token` header matching the `wifi_admin_csrf` cookie. Accounts still using the default seed password receive `403 PASSWORD_CHANGE_REQUIRED` on operational endpoints until they rotate their password via `POST /api/admin/auth/change-password`.
+
+| Method | Endpoint | Roles | Purpose |
+| --- | --- | --- | --- |
+| `POST` | `/api/admin/auth/login` | Public (rate-limited) | Authenticate admin, issue HS256 JWT + `httpOnly` session cookie + CSRF cookie |
+| `POST` | `/api/admin/auth/logout` | Any active admin | Clear `wifi_admin_session` and `wifi_admin_csrf` cookies (CSRF-protected for cookie sessions) |
+| `GET` | `/api/admin/auth/me` | Any active admin | Current admin profile, `effectiveRole` (`OWNER`/`STAFF`/`VIEWER`), `mustChangePassword`, `sessionExpiresAt`, `csrfToken` |
+| `POST` | `/api/admin/auth/change-password` | Any active admin (rate-limited) | Rotate password (enforces min 10 chars, upper, lower, digit, symbol) |
+| `GET` | `/api/admin/system/info` | `OWNER` (`SUPER_ADMIN`) | Read-only runtime posture & admin counts (zero secrets) |
+| `GET` | `/api/admin/pricing` | Any active admin | Read portal speed toggle (`showSpeedOnPortal`), hourly pricing settings, package pricing modes, and `PriceHistory` |
+| `POST` | `/api/admin/pricing/preview` | Any active admin | Compute live package & hourly price previews without writing to the database |
+| `PUT` | `/api/admin/pricing` | `OWNER` (`SUPER_ADMIN`) | Save pricing settings & package pricing modes/discounts; writes `PriceHistory` and `AdminAuditLog` |
+| `GET` | `/api/admin/pricing/history` | Any active admin | Paginated `PriceHistory` audit log (`page`, `limit`) |
+| `GET` | `/api/admin/packages` | Any active admin | List all packages (active & inactive, incl. `routerProfileName`) |
+| `POST` | `/api/admin/packages` | `OWNER`, `STAFF` | Create a WiFi package |
+| `PATCH` | `/api/admin/packages/:id` | `OWNER`, `STAFF` | Update package pricing, speeds, profile, or `isActive` |
+| `GET` | `/api/admin/transactions` | Any active admin | Paginated/filterable ledger (`status`, `search`, `phone`, `macAddress`, `mpesaReceiptNumber`, `from`, `to`) |
+| `GET` | `/api/admin/transactions/export` | Any active admin | Formula-safe CSV export of filtered transactions |
+| `GET` | `/api/admin/transactions/:id` | Any active admin | Full transaction detail including linked session and all raw `payment_callbacks` |
+| `POST` | `/api/admin/transactions/:id/reconcile` | `OWNER`, `STAFF` | Manually query Daraja STK Query for a stuck `PENDING` transaction |
+| `GET` | `/api/admin/sessions` | Any active admin | Paginated/filterable sessions (`status`, `macAddress`, `phone`) |
+| `POST` | `/api/admin/sessions/:id/retry-provision` | `OWNER`, `STAFF` | Force re-enqueue MikroTik provisioning for a stuck `PROVISIONING` session |
+| `POST` | `/api/admin/sessions/:id/revoke` | `OWNER`, `STAFF` | Disconnect user on router immediately and mark session `REVOKED` |
+| `GET` | `/api/admin/router/status` | Any active admin | Router connectivity, hotspot profiles, and active sessions |
+| `GET` | `/api/admin/routers` | Any active admin | List configured routers with live/cached status (passwords never returned) |
+| `POST` | `/api/admin/routers` | `OWNER`, `STAFF` | Add a router configuration |
+| `PATCH` | `/api/admin/routers/:id` | `OWNER`, `STAFF` | Update a router configuration |
+| `POST` | `/api/admin/routers/:id/test` | `OWNER`, `STAFF` | Live connectivity test for a configured router |
+| `GET` | `/api/admin/stats/summary` | Any active admin | Revenue (`today`, `thisWeek`, `last7Days`, `revenue`), transaction conversion, active sessions, and `routers` online/offline counts |
+
+### Socket.IO Live Events
+
+Clients join a room named directly after the `transactionId`:
+
+```js
+socket.emit('transaction:subscribe', { transactionId }, (ack) => console.log(ack));
+socket.on('payment:updated', (data) => console.log('Payment:', data));
+socket.on('session:provisioning', (data) => console.log('Provisioning:', data));
+socket.on('session:active', (data) => console.log('Connected:', data));
+socket.on('session:failed', (data) => console.log('Provision delayed:', data));
+socket.on('session:expired', (data) => console.log('Session ended:', data));
+```
+
+---
+
+## Testing with M-Pesa Daraja Sandbox & ngrok
+
+### 1. Get Safaricom Daraja Sandbox Credentials
+1. Sign in at [developer.safaricom.co.ke](https://developer.safaricom.co.ke/), create a Sandbox App with **Lipa Na M-Pesa Sandbox** enabled, and copy your **Consumer Key** and **Consumer Secret**.
+2. Open **APIs → M-Pesa Express (STK Push) → Simulate** to copy the sandbox **Passkey** for shortcode `174379`.
+
+### 2. Expose Your Local API with `ngrok`
+Safaricom needs a public HTTPS endpoint to deliver asynchronous callbacks:
+
+```bash
+ngrok http 3000
+```
+
+Copy the HTTPS forwarding URL (e.g., `https://a1b2-102-0-0-1.ngrok-free.app`) into `.env` along with a long random callback secret (generate one via `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`):
+
+```env
+MPESA_ENV=sandbox
+MPESA_CONSUMER_KEY=<your-sandbox-consumer-key>
+MPESA_CONSUMER_SECRET=<your-sandbox-consumer-secret>
+MPESA_SHORTCODE=174379
+MPESA_PASSKEY=<your-sandbox-passkey>
+MPESA_CALLBACK_BASE_URL=https://a1b2-102-0-0-1.ngrok-free.app
+MPESA_CALLBACK_SECRET=<your-long-random-secret>
+ROUTER_DRIVER=mock
+```
+
+The backend automatically sends `${MPESA_CALLBACK_BASE_URL}/api/mpesa/callback/${MPESA_CALLBACK_SECRET}` as `CallBackURL` to Daraja.
+
+### 3. Trigger an STK Push
+
+First list packages (`GET /api/packages`) to grab a `packageId` (e.g., `1DAY` = `KES 50`), then initiate checkout:
+
+```bash
+curl -X POST http://localhost:3000/api/payments/stk-push \
+  -H "Content-Type: application/json" \
+  -d '{
+    "packageId": "<PACKAGE_UUID>",
+    "phone": "0712345678",
+    "mac": "AA:BB:CC:DD:EE:FF"
+  }'
+```
+
+Copy the returned `transactionId` and `checkoutRequestId`.
+
+### 4. Simulate a Daraja Callback Locally with `curl`
+
+You can test the full callback → `authorize-session` → mock router flow without waiting for Safaricom by posting a sample Daraja callback payload directly to `/api/mpesa/callback/<MPESA_CALLBACK_SECRET>`:
+
+```bash
+curl -X POST http://localhost:3000/api/mpesa/callback/<MPESA_CALLBACK_SECRET> \
+  -H "Content-Type: application/json" \
+  -d '{
+    "Body": {
+      "stkCallback": {
+        "MerchantRequestID": "29115-34620561-1",
+        "CheckoutRequestID": "<CHECKOUT_REQUEST_ID_FROM_STEP_3>",
+        "ResultCode": 0,
+        "ResultDesc": "The service request is processed successfully.",
+        "CallbackMetadata": {
+          "Item": [
+            { "Name": "Amount", "Value": 50 },
+            { "Name": "MpesaReceiptNumber", "Value": "QGR7X8Y9Z0" },
+            { "Name": "TransactionDate", "Value": 20261129164500 },
+            { "Name": "PhoneNumber", "Value": 254712345678 }
+          ]
+        }
+      }
+    }
+  }'
+```
+
+Then check transaction & session status:
+
+```bash
+curl http://localhost:3000/api/payments/<TRANSACTION_ID>/status
+```
+
+You should see `status: "PAID"` and `session.status: "ACTIVE"` (authorized on the mock router). Replaying the same `curl` command a second time archives the raw duplicate payload in `payment_callbacks` (`is_duplicate = true`) without creating a second session.
+
+### 5. Automated Local Payment Simulation (`npm run simulate:payment`)
+
+With PostgreSQL, Redis, and the local server (`npm run dev`, `ROUTER_DRIVER=mock`) running, you can run the dev-only simulator script ([scripts/simulate-payment.js](scripts/simulate-payment.js)) to verify the entire callback pipeline end to end without real M-Pesa credentials:
+
+```bash
+npm run simulate:payment
+```
+
+What it tests automatically (and refuses to run if `NODE_ENV=production`):
+1. Picks an active package from PostgreSQL and creates a `PENDING` `Transaction` with a synthetic `CheckoutRequestID`.
+2. Sends a realistic Daraja success callback to `POST /api/mpesa/callback/<MPESA_CALLBACK_SECRET>`.
+3. Waits for the BullMQ `authorize-session` worker and prints the `PAID` `Transaction` and `ACTIVE` `Session` (including `startsAt` / `expiresAt`).
+4. Replays the exact same callback and verifies no second `Session` is created while both raw callbacks are archived (`isDuplicate: true` on the second).
+5. Tests a wrong-amount callback (`Transaction` marked `FAILED`, no `Session` created) and an invalid callback secret (`401 Unauthorized`).
+
+---
+
+## Testing & Scripts
+
+```bash
+# Run Vitest payment suite
+npm test
+
+# Run all suites (Vitest + Node integration tests)
+npm run test:all
+```
+
+| Script | Description |
+| --- | --- |
+| `npm run dev` | Start API server with `node --watch --watch-path=./src` |
+| `npm run dev:stable` | Start API server without watcher (recommended inside OneDrive) |
+| `npm run admin:dev` | Run Vite dev server for the React Admin Dashboard (`http://localhost:5173/admin`, proxying `/api` to `:3000`) |
+| `npm run admin:build` | Type-check and build the React Admin Dashboard into `admin/dist/` (served at `/admin`) |
+| `npm run build` | Build production UI assets (`admin:build`) |
+| `npm start` | Start API server |
+| `npm test` | Run Vitest test suites (`tests/*.vitest.test.js`) |
+| `npm run test:node` | Run Node built-in suites (`tests/phase*.test.js`) |
+| `npm run test:all` | Run both Vitest and Node test suites |
+| `npm run simulate:payment` | Dev-only CLI M-Pesa callback simulator (refuses in production) |
+
+---
+
+## Captive Portal (Stage 1 — Production UI)
+
+The customer captive portal is served at **`/portal`** (server-rendered English-only HTML + one CSS file + ES5-safe vanilla JS, `< 100 KB` total uncompressed weight, zero external CDNs, light & dark mode). Speed chips and public speed fields are hidden by default (`showSpeedOnPortal = false`) and can be toggled on by an `OWNER` in **Admin → Pricing & Portal** (`/admin/pricing`). Optional custom **"Buy by the hour"** checkout can also be toggled on in `/admin/pricing` with configurable base hourly rate, rounding step (`1`, `5`, or `10 KES`), minimum charge, and min/max hours.
+
+### Portal Endpoints Added
+- **`GET /portal` & `GET /portal/`**: Server-rendered HTML that validates and sanitizes MikroTik redirect query parameters (`mac`, `ip`, `link-login` / `link-login-only`, `link-orig`, `lang`, `tx`) and injects operator branding from `.env`.
+- **`GET /portal/portal.css`**: Operator-themed single CSS stylesheet applying `PORTAL_ACCENT_COLOR` under strict CSP (`style-src 'self'`).
+- **`GET /api/portal/session?mac=<MAC>`**: Returning-customer lookup by normalized MAC address; returns remaining time and active MikroTik hotspot login credentials so returning customers reconnect without paying again.
+- **`GET /api/portal/config`**: Public non-secret branding & timeout configuration (`brandName`, `logoPath`, `accentColor`, `supportPhone`, `stkTimeoutMs`, `vouchersEnabled`).
+- **`POST /api/vouchers/redeem`**: Strictly rate-limited (per-IP & per-MAC via `VOUCHER_RATE_LIMIT_*`) and Zod-validated voucher redemption endpoint backed by SHA-256 hashed `Voucher` records in PostgreSQL (`FOR UPDATE` row lock prevents double redemption) and real router provisioning.
+
+### Operator Branding Configuration (`.env`)
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORTAL_BRAND_NAME` | `WiFi Hotspot` | Business name displayed in portal header, `<title>`, and footer |
+| `PORTAL_LOGO_PATH` | `/portal/logo.svg` | Local image path served under `public/` |
+| `PORTAL_ACCENT_COLOR` | `#0f9d58` | 6-digit hex accent color applied dynamically in `/portal/portal.css` |
+| `PORTAL_SUPPORT_PHONE` | *(empty)* | Support phone/WhatsApp number rendered as a `tel:` link in footer |
+| `VOUCHER_RATE_LIMIT_WINDOW_MS` | `900000` | Sliding window (ms) for `POST /api/vouchers/redeem` rate limits |
+| `VOUCHER_RATE_LIMIT_MAX_REQUESTS` | `5` | Max voucher redemption attempts per IP and per MAC per window |
+
+### Single-Device Binding, Auto-Detection & SMS Switch-Device (Stage A — R1 & R2)
+- **One paid session = one device**: Router authorization respects each package's `maxDevices` (default `1`, enforcing `shared-users=1` on the MikroTik profile and binding `mac-address` on `/ip/hotspot/user`). Package cards show `1 device per payment` and checkout requires accepting the one-device-per-payment WiFi terms.
+- **Automatic detection on portal open (`GET /api/portal/status`)**:
+  - `ACTIVE`: auto-submits MikroTik hotspot login credentials and displays **Welcome back** with a live countdown (hides the payment screen).
+  - `PROVISIONING` (paid transaction whose router authorization failed or is delayed): automatically retries provisioning and shows **Connecting...**.
+  - `PENDING`: resumes the live M-Pesa waiting screen for that transaction.
+  - `NONE`: displays packages.
+- **"I already paid" recovery (`POST /api/portal/recover`) & Randomised MAC handling**: Customers enter either their Kenyan phone number or M-Pesa receipt code. Same-MAC sessions reconnect immediately; sessions bound to another MAC (another device or Android/iPhone Private Wi-Fi Address rotation) are refused with `409 SESSION_BOUND_TO_OTHER_DEVICE` and guided through SMS OTP verification (`POST /api/sessions/switch-device/request` -> `POST /api/sessions/switch-device/verify`). Every switch is recorded in `device_switch_audits`.
+- **Database tables/columns added**: `sessions.switch_count`, `sessions.last_switched_at`, `device_switch_otps` (salted SHA-256 hashes only — never plaintext OTPs), and `device_switch_audits`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DEVICE_SWITCH_MAX_PER_SESSION` | `1` | Maximum SMS-verified device switches allowed per paid session |
+| `DEVICE_SWITCH_COOLDOWN_SECONDS` | `300` | Minimum wait (seconds) between consecutive device switches on a session |
+| `DEVICE_SWITCH_OTP_TTL_SECONDS` | `300` | Validity window (seconds) for a 6-digit SMS switch code |
+| `DEVICE_SWITCH_OTP_MAX_ATTEMPTS` | `5` | Maximum wrong OTP guesses before a challenge is locked |
+| `RECOVERY_RATE_LIMIT_WINDOW_MS` | `300000` | Sliding window (ms) for `POST /api/portal/recover` (per-IP & per-MAC) |
+| `RECOVERY_RATE_LIMIT_MAX_REQUESTS` | `10` | Max recovery lookups per window |
+| `DEVICE_SWITCH_RATE_LIMIT_WINDOW_MS` | `900000` | Sliding window (ms) for `/api/sessions/switch-device/*` |
+| `DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS` | `5` | Max switch requests/verifications per target phone/challenge per window |
+| `SMS_PROVIDER` | `log` | Pluggable SMS driver: `log` (dev sink; redacts OTP in prod), `africastalking`, or `webhook` |
+| `SMS_SENDER_ID` | *(empty)* | Optional sender ID / shortcode passed to SMS gateway |
+| `AFRICASTALKING_USERNAME` | *(empty)* | Required when `SMS_PROVIDER=africastalking` |
+| `AFRICASTALKING_API_KEY` | *(empty)* | Required when `SMS_PROVIDER=africastalking` |
+| `AFRICASTALKING_SANDBOX` | `false` | Use Africa's Talking sandbox endpoint when `true` |
+| `SMS_WEBHOOK_URL` | *(empty)* | Required when `SMS_PROVIDER=webhook` |
+| `SMS_WEBHOOK_TOKEN` | *(empty)* | Optional Bearer token for webhook SMS gateway |
+| `SMS_HTTP_TIMEOUT_MS` | `10000` | Outbound SMS HTTP request timeout (ms) |
+
+---
+
+## Admin Dashboard (Stage 2 — React + Vite + TypeScript Foundation)
+
+The production admin dashboard lives in `admin/` (React 18, TypeScript, Vite, React Router, TanStack Query, Radix UI primitives, plain CSS — zero inline styles under strict Helmet CSP) and is served directly by Express at **`/admin`** from `admin/dist/`.
+
+### Build & Run
+```powershell
+# Build the production bundle served by Express at http://localhost:3000/admin
+npm run admin:build
+npm run dev:stable
+
+# Optional: run Vite HMR dev server at http://localhost:5173/admin (with API running on :3000)
+npm run admin:dev
+```
+
+### Security & Role Configuration (`.env`)
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ADMIN_SESSION_TIMEOUT_MINUTES` | `60` | Sliding/fixed lifetime in minutes for both the admin JWT and `httpOnly` `wifi_admin_session` cookie |
+| `ADMIN_COOKIE_SECURE` | *(auto)* | Optional boolean override (`true` automatically in production or over HTTPS) |
+
+- **Roles (`AdminRole`)**: `OWNER` and `STAFF` (legacy `SUPER_ADMIN` maps to `OWNER`, `OPERATOR` maps to `STAFF`). `OWNER`-only views (such as `System Posture` backed by `GET /api/admin/system/info`) are enforced on the server and hidden for `STAFF` in the UI.
+- **Forced First-Login Password Rotation**: Any admin account still using the default seed password is redirected to `/admin/change-password` on sign-in, and operational API endpoints return `403 PASSWORD_CHANGE_REQUIRED` until a strong password (10+ characters, uppercase, lowercase, number, and symbol) is set.
+
+---
+
+## Running Locally on Windows
+
+### Prerequisites
+- **Node.js 20+** and **npm**
+- **Git**
+- **PostgreSQL 16** Windows service (`postgresql-x64-16`, `C:\Program Files\PostgreSQL\16\bin\psql.exe`)
+- **Redis**: Either a hosted Redis URL (`REDIS_URL` in `.env`, e.g. free tier from [redis.io/try-free](https://redis.io/try-free) with `rediss://` if TLS is enabled) or portable Redis extracted into `tools\redis\` (gitignored).
+
+### First-Time Setup
+```powershell
+npm install
+Copy-Item .env.example .env   # Skip if .env already exists; set DATABASE_URL and REDIS_URL
+npx prisma generate
+npx prisma migrate dev
+npx prisma db seed
+```
+
+### Daily Start & Stop
+```powershell
+# Start Redis (if local), verify PostgreSQL, and run the API server
+.\scripts\start-dev.ps1
+
+# In another terminal, stop the dev server (and local Redis if used)
+.\scripts\stop-dev.ps1
+
+# Reset ONLY the wifi_billing dev database (asks for YES confirmation)
+.\scripts\reset-dev-db.ps1
+```
+
+### Verify Live Endpoints (PowerShell — use `curl.exe`, not the `curl` alias)
+```powershell
+curl.exe -s http://localhost:3000/health
+curl.exe -s http://localhost:3000/api/packages
+npm run simulate:payment
+```
+
+### Expose Local Callbacks with ngrok
+```powershell
+ngrok http 3000
+```
+Copy the `https://....ngrok-free.app` URL into `MPESA_CALLBACK_BASE_URL` in `.env`, fill in your Safaricom sandbox keys (`MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_PASSKEY`) from [developer.safaricom.co.ke](https://developer.safaricom.co.ke/), and restart `.\scripts\start-dev.ps1`.
+
+### Running Tests
+```powershell
+npm test           # Vitest payment & callback test suite
+npm run test:all   # Vitest + all Node integration suites
+```
+
+### Troubleshooting (Windows)
+| Symptom / Error | Likely Cause | Fix |
+| --- | --- | --- |
+| `ECONNREFUSED 127.0.0.1:6379` | Redis is not running or `REDIS_URL` points to localhost without local Redis | Run `.\scripts\start-redis.ps1` or set `REDIS_URL` in `.env` to a hosted Redis instance |
+| `Prisma P1000` / `Can't reach database server` | Wrong username/password in `DATABASE_URL` or PostgreSQL service stopped | Ensure `DATABASE_URL` uses `postgres:<your_password>` (URL-encode `@`, `#`, `%`), and check `Get-Service postgresql-x64-16` (start in Admin PowerShell: `Start-Service postgresql-x64-16`) |
+| `EPERM` / `EBUSY` during `npm install` or `prisma generate` | OneDrive sync locking files inside `node_modules` | Pause OneDrive sync briefly or move the repository outside OneDrive (e.g. `C:\dev\billing-system`) |
+| `EADDRINUSE :::3000` | Previous `node` process still bound to port 3000 | Run `.\scripts\stop-dev.ps1` or change `PORT` in `.env` |
+| `npm run db:generate` | Generate Prisma Client from `prisma/schema.prisma` |
+| `npm run db:migrate` | Create/apply migrations interactively (`prisma migrate dev`) |
+| `npm run db:migrate:deploy` | Apply committed migrations (`prisma migrate deploy`) |
+| `npm run db:seed` | Run idempotent database seed (`prisma/seed.js`) |
+| `npm run db:studio` | Open Prisma Studio GUI |

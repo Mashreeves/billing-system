@@ -1,0 +1,349 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Money state is strictly isolated from network access state.
+enum TransactionStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+// Network access state is isolated from TransactionStatus so router retries or
+// admin revocations never mutate financial records.
+enum SessionStatus {
+  PROVISIONING // Payment is PAID; background worker is provisioning the router
+  ACTIVE       // Active on router; router enforces limit-uptime & hotspot profile
+  EXPIRED      // Paid duration or data quota elapsed
+  REVOKED      // Manually disconnected early by an administrator
+}
+
+enum AdminRole {
+  OWNER
+  STAFF
+  SUPER_ADMIN
+  OPERATOR
+  VIEWER
+}
+
+enum VoucherStatus {
+  UNUSED
+  REDEEMED
+  CANCELLED
+}
+
+enum PricingMode {
+  FIXED
+  HOURLY
+}
+
+model Package {
+  id                String      @id @default(uuid())
+  code              String      @unique // Human-friendly slug, e.g. "1HR", "1DAY", "1WK"
+  name              String
+  description       String?
+  priceKes          Int         @map("price_kes") // Whole KES shillings (Daraja STK Push requires integer amounts)
+  pricingMode       PricingMode @default(FIXED) @map("pricing_mode")
+  discountPercent   Float       @default(0) @map("discount_percent") // 0..99 discount applied in HOURLY mode
+  durationMinutes   Int         @map("duration_minutes") // Maps to MikroTik limit-uptime
+  dataLimitMb       Int?        @map("data_limit_mb") // Null = unlimited; maps to limit-bytes-total
+  downloadSpeedKbps Int         @map("download_speed_kbps")
+  uploadSpeedKbps   Int         @map("upload_speed_kbps")
+  maxDevices        Int         @default(1) @map("max_devices") // Maps to MikroTik shared-users
+  routerProfileName String      @map("router_profile_name") // Exact /ip/hotspot/user/profile name on MikroTik
+  isActive          Boolean     @default(true) @map("is_active")
+  sortOrder         Int         @default(0) @map("sort_order")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+  sessions     Session[]
+  vouchers     Voucher[]
+  priceHistory PriceHistory[]
+
+  @@index([isActive, sortOrder])
+  @@map("packages")
+}
+
+model Customer {
+  id             String   @id @default(uuid())
+  phone          String   @unique // Normalized Kenyan E.164 without '+', e.g. 254712345678
+  lastMacAddress String?  @map("last_mac_address") // Normalized AA:BB:CC:DD:EE:FF for portal lookup
+  isBlocked      Boolean  @default(false) @map("is_blocked")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+  sessions     Session[]
+
+  @@index([lastMacAddress])
+  @@map("customers")
+}
+
+model Transaction {
+  id                 String            @id @default(uuid())
+  customerId         String            @map("customer_id")
+  packageId          String            @map("package_id")
+  phone              String            // Snapshot of payer phone at checkout
+  macAddress               String            @map("mac_address") // Snapshot of target device MAC
+  ipAddress                String?           @map("ip_address") // Client IP captured from captive portal redirect
+  amountKes                Int               @map("amount_kes") // Snapshot of computed priceKes to preserve ledger accuracy
+  requestedDurationMinutes Int?              @map("requested_duration_minutes") // Populated for custom "Buy by the hour" checkouts
+  status                   TransactionStatus @default(PENDING)
+  merchantRequestId  String?           @unique @map("merchant_request_id")
+  checkoutRequestId  String?           @unique @map("checkout_request_id") // DB-enforced idempotency key for Daraja
+  mpesaReceiptNumber String?           @unique @map("mpesa_receipt_number")
+  resultCode         Int?              @map("result_code") // Daraja ResultCode (0 = success)
+  resultDesc         String?           @map("result_desc") // Daraja ResultDesc
+  paidAt             DateTime?         @map("paid_at")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+
+  // Restrict deletes so historical financial records can never be orphaned or cascade-wiped.
+  customer  Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  package   Package           @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  session   Session?
+  callbacks PaymentCallback[]
+
+  @@index([status, createdAt])
+  @@index([customerId])
+  @@index([macAddress, status])
+  @@map("transactions")
+}
+
+// Append-only webhook audit table. Storing callbacks separately ensures retries,
+// duplicate deliveries, and unmatched payloads are never lost or overwritten.
+model PaymentCallback {
+  id                String   @id @default(uuid())
+  transactionId     String?  @map("transaction_id") // Nullable so unmatched callbacks are still archived
+  checkoutRequestId String?  @map("checkout_request_id")
+  merchantRequestId String?  @map("merchant_request_id")
+  resultCode        Int?     @map("result_code")
+  rawPayload        Json     @map("raw_payload")
+  sourceIp          String?  @map("source_ip")
+  isDuplicate       Boolean  @default(false) @map("is_duplicate")
+  receivedAt        DateTime @default(now()) @map("received_at")
+
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([checkoutRequestId])
+  @@index([transactionId])
+  @@index([receivedAt])
+  @@map("payment_callbacks")
+}
+
+model Session {
+  id                String        @id @default(uuid())
+  // Strict 1:1 with Transaction or Voucher guarantees one payment/voucher can never grant two sessions.
+  transactionId     String?       @unique @map("transaction_id")
+  voucherId         String?       @unique @map("voucher_id")
+  customerId        String?       @map("customer_id")
+  packageId         String        @map("package_id")
+  macAddress        String        @map("mac_address")
+  ipAddress         String?       @map("ip_address")
+  routerUsername    String        @unique @map("router_username") // MikroTik /ip/hotspot/user name
+  routerPassword    String        @map("router_password") // Generated per-session hotspot password
+  routerProfileName String        @map("router_profile_name") // Snapshot of Package.routerProfileName
+  routerUserId      String?       @map("router_user_id") // MikroTik internal .id (e.g. "*1A")
+  durationMinutes   Int           @map("duration_minutes") // Snapshot of Package.durationMinutes
+  status            SessionStatus @default(PROVISIONING)
+  startsAt          DateTime?     @map("starts_at")
+  expiresAt         DateTime?     @map("expires_at")
+  endedAt           DateTime?     @map("ended_at")
+  provisionAttempts Int           @default(0) @map("provision_attempts")
+  provisionError    String?       @map("provision_error")
+  switchCount       Int           @default(0) @map("switch_count")
+  lastSwitchedAt    DateTime?     @map("last_switched_at")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
+
+  transaction      Transaction?        @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  voucher          Voucher?            @relation(fields: [voucherId], references: [id], onDelete: Restrict)
+  customer         Customer?           @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  package          Package             @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  deviceSwitchOtps DeviceSwitchOtp[]
+  deviceSwitches   DeviceSwitchAudit[]
+
+  @@index([macAddress, status])
+  @@index([status, expiresAt])
+  @@index([customerId])
+  @@map("sessions")
+}
+
+// Short-lived SMS OTP challenges for switching a bound session to another device MAC.
+// Plaintext OTP codes are never stored; only salted SHA-256 digests are persisted.
+model DeviceSwitchOtp {
+  id             String    @id @default(uuid())
+  sessionId      String    @map("session_id")
+  phone          String
+  fromMacAddress String    @map("from_mac_address")
+  toMacAddress   String    @map("to_mac_address")
+  codeHash       String    @map("code_hash")
+  attempts       Int       @default(0)
+  maxAttempts    Int       @default(5) @map("max_attempts")
+  expiresAt      DateTime  @map("expires_at")
+  consumedAt     DateTime? @map("consumed_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@index([phone, createdAt])
+  @@index([expiresAt])
+  @@map("device_switch_otps")
+}
+
+// Immutable audit ledger recording every device MAC switch for a paid session.
+model DeviceSwitchAudit {
+  id                 String   @id @default(uuid())
+  sessionId          String   @map("session_id")
+  transactionId      String?  @map("transaction_id")
+  phone              String?
+  fromMacAddress     String   @map("from_mac_address")
+  toMacAddress       String   @map("to_mac_address")
+  ipAddress          String?  @map("ip_address")
+  verificationMethod String   @default("sms_otp") @map("verification_method")
+  reason             String?
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+
+  @@index([sessionId, createdAt])
+  @@index([phone, createdAt])
+  @@index([createdAt])
+  @@map("device_switch_audits")
+}
+
+// Voucher codes are stored strictly as SHA-256 hashes (never plaintext).
+model Voucher {
+  id            String        @id @default(uuid())
+  batchId       String?       @map("batch_id")
+  codeHash      String        @unique @map("code_hash")
+  codePrefix    String        @map("code_prefix")
+  packageId     String        @map("package_id")
+  status        VoucherStatus @default(UNUSED)
+  expiresAt     DateTime?     @map("expires_at")
+  redeemedAt    DateTime?     @map("redeemed_at")
+  redeemedByMac String?       @map("redeemed_by_mac")
+  createdById   String?       @map("created_by_id")
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  package Package  @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  session Session?
+
+  @@index([status, expiresAt])
+  @@index([batchId])
+  @@index([packageId])
+  @@map("vouchers")
+}
+
+model AdminUser {
+  id           String    @id @default(uuid())
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  name         String
+  role         AdminRole @default(OPERATOR)
+  isActive     Boolean   @default(true) @map("is_active")
+  lastLoginAt  DateTime? @map("last_login_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  priceHistory PriceHistory[]
+  auditLogs    AdminAuditLog[]
+
+  @@map("admin_users")
+}
+
+// Singleton operator settings for portal display & admin-controlled hourly pricing.
+model PricingSettings {
+  id                         String   @id @default("default")
+  showSpeedOnPortal          Boolean  @default(false) @map("show_speed_on_portal")
+  baseHourlyRateKes          Int      @default(10) @map("base_hourly_rate_kes")
+  roundingStepKes            Int      @default(1) @map("rounding_step_kes") // 1, 5, or 10 KES
+  minimumChargeKes           Int      @default(5) @map("minimum_charge_kes")
+  buyByHourEnabled           Boolean  @default(false) @map("buy_by_hour_enabled")
+  buyByHourMinHours          Int      @default(1) @map("buy_by_hour_min_hours")
+  buyByHourMaxHours          Int      @default(24) @map("buy_by_hour_max_hours")
+  buyByHourRouterProfile     String   @default("pkg-1hr-5m") @map("buy_by_hour_router_profile")
+  buyByHourDownloadSpeedKbps Int      @default(5120) @map("buy_by_hour_download_speed_kbps")
+  buyByHourUploadSpeedKbps   Int      @default(2048) @map("buy_by_hour_upload_speed_kbps")
+  buyByHourMaxDevices        Int      @default(1) @map("buy_by_hour_max_devices")
+  updatedByAdminId           String?  @map("updated_by_admin_id")
+  createdAt                  DateTime @default(now()) @map("created_at")
+  updatedAt                  DateTime @updatedAt @map("updated_at")
+
+  @@map("pricing_settings")
+}
+
+// Immutable history of pricing & portal setting changes (who changed what, old & new values, when).
+model PriceHistory {
+  id          String   @id @default(uuid())
+  adminId     String?  @map("admin_id")
+  adminEmail  String?  @map("admin_email")
+  adminName   String?  @map("admin_name")
+  entityType  String   @map("entity_type") // "SETTINGS" | "PACKAGE"
+  packageId   String?  @map("package_id")
+  packageCode String?  @map("package_code")
+  packageName String?  @map("package_name")
+  summary     String
+  oldValues   Json     @map("old_values")
+  newValues   Json     @map("new_values")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  admin   AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  package Package?   @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([packageId, createdAt])
+  @@index([adminId, createdAt])
+  @@map("price_history")
+}
+
+// General administrative audit log recording privileged mutations.
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  adminId    String?  @map("admin_id")
+  adminEmail String?  @map("admin_email")
+  action     String
+  targetType String   @map("target_type")
+  targetId   String?  @map("target_id")
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  admin AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@index([adminId, createdAt])
+  @@map("admin_audit_logs")
+}
+
+model Router {
+  id            String    @id @default(uuid())
+  name          String    @unique
+  driver        String    @default("mikrotik") // "mock" | "mikrotik"
+  host          String
+  port          Int       @default(8728)
+  username      String?
+  password      String?   // Write-only via admin API; never returned in responses
+  useTls        Boolean   @default(false) @map("use_tls")
+  hotspotServer String    @default("all") @map("hotspot_server")
+  location      String?
+  isActive      Boolean   @default(true) @map("is_active")
+  lastStatus    String?   @map("last_status") // "ONLINE" | "OFFLINE"
+  lastLatencyMs Int?      @map("last_latency_ms")
+  lastCheckedAt DateTime? @map("last_checked_at")
+  lastError     String?   @map("last_error")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  @@index([isActive])
+  @@map("routers")
+}

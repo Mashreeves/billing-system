@@ -1,0 +1,288 @@
+import { z } from 'zod';
+import { normalizeKenyanPhone, normalizeMacAddress } from '../lib/normalizers.js';
+
+const optionalPhone = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeKenyanPhone(value);
+    if (!normalized) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid Kenyan phone number',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  })
+  .optional();
+
+const optionalMac = z
+  .string()
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeMacAddress(value);
+    if (!normalized) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Invalid MAC address',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  })
+  .optional();
+
+const optionalIsoDate = z
+  .string()
+  .trim()
+  .refine((value) => !Number.isNaN(Date.parse(value)), 'Must be a valid ISO date string')
+  .transform((value) => new Date(value))
+  .optional();
+
+const routerProfileSchema = z
+  .string()
+  .trim()
+  .min(1, 'routerProfileName is required')
+  .max(64, 'routerProfileName is too long')
+  .regex(/^[A-Za-z0-9._-]+$/, 'routerProfileName must contain only letters, numbers, ., _, or -');
+
+export const adminLoginBodySchema = z
+  .object({
+    email: z.string({ required_error: 'email is required' }).trim().email('Enter a valid email'),
+    password: z.string({ required_error: 'password is required' }).min(1, 'password is required'),
+  })
+  .strict();
+
+export const changePasswordBodySchema = z
+  .object({
+    currentPassword: z
+      .string({ required_error: 'currentPassword is required' })
+      .min(1, 'Current password is required'),
+    newPassword: z
+      .string({ required_error: 'newPassword is required' })
+      .min(10, 'New password must be at least 10 characters long')
+      .max(128, 'New password is too long')
+      .refine((v) => /[A-Z]/.test(v), 'New password must include at least one uppercase letter')
+      .refine((v) => /[a-z]/.test(v), 'New password must include at least one lowercase letter')
+      .refine((v) => /\d/.test(v), 'New password must include at least one number')
+      .refine(
+        (v) => /[^A-Za-z0-9]/.test(v),
+        'New password must include at least one special character',
+      ),
+  })
+  .strict()
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: 'New password must be different from your current password',
+    path: ['newPassword'],
+  });
+
+export const uuidIdParamsSchema = z
+  .object({
+    id: z.string().uuid('id must be a valid UUID'),
+  })
+  .strict();
+
+export const createPackageBodySchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(32)
+      .regex(/^[A-Za-z0-9_-]+$/, 'code must be alphanumeric with optional _ or -')
+      .transform((value) => value.toUpperCase()),
+    name: z.string().trim().min(2).max(100),
+    description: z.string().trim().max(500).nullable().optional(),
+    priceKes: z.number().int().min(1, 'priceKes must be a positive whole number in KES'),
+    pricingMode: z.enum(['FIXED', 'HOURLY']).default('FIXED'),
+    discountPercent: z.number().min(0).max(99).default(0),
+    durationMinutes: z.number().int().min(1, 'durationMinutes must be at least 1'),
+    dataLimitMb: z.number().int().min(1).nullable().optional(),
+    downloadSpeedKbps: z.number().int().min(64),
+    uploadSpeedKbps: z.number().int().min(64),
+    maxDevices: z.number().int().min(1).max(20).default(1),
+    routerProfileName: routerProfileSchema,
+    isActive: z.boolean().default(true),
+    sortOrder: z.number().int().min(0).default(0),
+  })
+  .strict();
+
+export const updatePackageBodySchema = z
+  .object({
+    name: z.string().trim().min(2).max(100).optional(),
+    description: z.string().trim().max(500).nullable().optional(),
+    priceKes: z.number().int().min(1).optional(),
+    pricingMode: z.enum(['FIXED', 'HOURLY']).optional(),
+    discountPercent: z.number().min(0).max(99).optional(),
+    durationMinutes: z.number().int().min(1).optional(),
+    dataLimitMb: z.number().int().min(1).nullable().optional(),
+    downloadSpeedKbps: z.number().int().min(64).optional(),
+    uploadSpeedKbps: z.number().int().min(64).optional(),
+    maxDevices: z.number().int().min(1).max(20).optional(),
+    routerProfileName: routerProfileSchema.optional(),
+    isActive: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one package field must be provided for update',
+  });
+
+export const listTransactionsQuerySchema = z
+  .object({
+    status: z.enum(['PENDING', 'PAID', 'FAILED']).optional(),
+    phone: optionalPhone,
+    macAddress: optionalMac,
+    mpesaReceiptNumber: z
+      .string()
+      .trim()
+      .min(1)
+      .max(20)
+      .regex(/^[A-Za-z0-9]+$/)
+      .transform((value) => value.toUpperCase())
+      .optional(),
+    search: z.string().trim().min(1).max(64).optional(),
+    from: optionalIsoDate,
+    to: optionalIsoDate,
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'from date must be earlier than or equal to to date',
+    path: ['from'],
+  });
+
+export const createRouterBodySchema = z
+  .object({
+    name: z.string().trim().min(2, 'Router name must be at least 2 characters').max(80),
+    driver: z.enum(['mock', 'mikrotik']).default('mikrotik'),
+    host: z
+      .string()
+      .trim()
+      .min(1, 'Host or IP address is required')
+      .max(255)
+      .regex(/^[A-Za-z0-9._:-]+$/, 'Host contains invalid characters'),
+    port: z.coerce.number().int().min(1).max(65535).default(8728),
+    username: z.string().trim().max(64).nullable().optional(),
+    password: z.string().max(128).nullable().optional(),
+    useTls: z.boolean().default(false),
+    hotspotServer: z.string().trim().min(1).max(64).default('all'),
+    location: z.string().trim().max(120).nullable().optional(),
+    isActive: z.boolean().default(true),
+  })
+  .strict();
+
+export const updateRouterBodySchema = z
+  .object({
+    name: z.string().trim().min(2).max(80).optional(),
+    driver: z.enum(['mock', 'mikrotik']).optional(),
+    host: z
+      .string()
+      .trim()
+      .min(1)
+      .max(255)
+      .regex(/^[A-Za-z0-9._:-]+$/, 'Host contains invalid characters')
+      .optional(),
+    port: z.coerce.number().int().min(1).max(65535).optional(),
+    username: z.string().trim().max(64).nullable().optional(),
+    password: z.string().max(128).nullable().optional(),
+    useTls: z.boolean().optional(),
+    hotspotServer: z.string().trim().min(1).max(64).optional(),
+    location: z.string().trim().max(120).nullable().optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'At least one router field must be provided for update',
+  });
+
+export const listSessionsQuerySchema = z
+  .object({
+    status: z.enum(['PROVISIONING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional(),
+    macAddress: optionalMac,
+    phone: optionalPhone,
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const statsSummaryQuerySchema = z
+  .object({
+    from: optionalIsoDate,
+    to: optionalIsoDate,
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'from date must be earlier than or equal to to date',
+    path: ['from'],
+  });
+
+const pricingSettingsPatchSchema = z
+  .object({
+    showSpeedOnPortal: z.boolean().optional(),
+    baseHourlyRateKes: z.number().int().min(1, 'Base hourly rate must be at least 1 KES').max(10000).optional(),
+    roundingStepKes: z
+      .union([z.literal(1), z.literal(5), z.literal(10)], {
+        errorMap: () => ({ message: 'Rounding step must be 1, 5, or 10 KES' }),
+      })
+      .optional(),
+    minimumChargeKes: z.number().int().min(1, 'Minimum charge must be at least 1 KES').max(10000).optional(),
+    buyByHourEnabled: z.boolean().optional(),
+    buyByHourMinHours: z.number().int().min(1).max(168).optional(),
+    buyByHourMaxHours: z.number().int().min(1).max(168).optional(),
+    buyByHourRouterProfile: routerProfileSchema.optional(),
+    buyByHourDownloadSpeedKbps: z.number().int().min(64).max(1000000).optional(),
+    buyByHourUploadSpeedKbps: z.number().int().min(64).max(1000000).optional(),
+    buyByHourMaxDevices: z.number().int().min(1).max(20).optional(),
+  })
+  .strict()
+  .refine(
+    (s) =>
+      s.buyByHourMinHours === undefined ||
+      s.buyByHourMaxHours === undefined ||
+      s.buyByHourMinHours <= s.buyByHourMaxHours,
+    {
+      message: 'Minimum hours must be less than or equal to maximum hours',
+      path: ['buyByHourMinHours'],
+    },
+  );
+
+const packagePricingPatchSchema = z
+  .object({
+    id: z.string().uuid('Package id must be a valid UUID'),
+    pricingMode: z.enum(['FIXED', 'HOURLY']),
+    discountPercent: z.number().min(0, 'Discount cannot be negative').max(99, 'Discount cannot exceed 99%').optional(),
+    priceKes: z.number().int().min(1, 'Fixed price must be at least 1 KES').max(1000000).optional(),
+  })
+  .strict();
+
+export const previewPricingBodySchema = z
+  .object({
+    settings: pricingSettingsPatchSchema.optional(),
+    packages: z.array(packagePricingPatchSchema).max(200).optional(),
+  })
+  .strict();
+
+export const updatePricingBodySchema = z
+  .object({
+    settings: pricingSettingsPatchSchema.optional(),
+    packages: z.array(packagePricingPatchSchema).max(200).optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      (data.settings && Object.keys(data.settings).length > 0) ||
+      (Array.isArray(data.packages) && data.packages.length > 0),
+    {
+      message: 'Provide pricing settings or package pricing updates to save',
+    },
+  );
+
+export const priceHistoryQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(30),
+  })
+  .strict();

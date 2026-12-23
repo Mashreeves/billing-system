@@ -1,0 +1,1466 @@
+import crypto from 'node:crypto';
+import { config } from '../config/index.js';
+import {
+  AppError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../lib/errors.js';
+import { logger } from '../lib/logger.js';
+import { normalizeKenyanPhone } from '../lib/normalizers.js';
+import { projectPublicPackage } from '../lib/pricing.js';
+import { prisma } from '../lib/prisma.js';
+import { jobQueues } from '../jobs/queues.js';
+import { realtimeEvents } from '../sockets/index.js';
+import {
+  createPricingService,
+  pricingService as defaultPricingService,
+} from './pricing.service.js';
+import { routerService } from './router.js';
+import { maskMacAddress, maskPhoneNumber, smsService } from './sms.js';
+
+function computeRemainingSeconds(expiresAt, now = new Date()) {
+  if (!expiresAt) return null;
+  return Math.max(0, Math.floor((new Date(expiresAt).getTime() - now.getTime()) / 1000));
+}
+
+function hashSwitchOtp(challengeId, code) {
+  return crypto
+    .createHash('sha256')
+    .update(`${challengeId}:${String(code).trim()}`, 'utf8')
+    .digest('hex');
+}
+
+function safeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function generateRouterCredentials() {
+  return {
+    routerUsername: `wf_${crypto.randomBytes(5).toString('hex')}`,
+    routerPassword: crypto.randomBytes(8).toString('hex'),
+  };
+}
+
+function formatPublicSession(session, now = new Date(), switchPolicy = null, { showSpeedOnPortal = false } = {}) {
+  return {
+    sessionId: session.id,
+    transactionId: session.transactionId,
+    status: session.status,
+    macAddress: session.macAddress,
+    startsAt: session.startsAt,
+    expiresAt: session.expiresAt,
+    remainingSeconds:
+      session.status === 'ACTIVE' ? computeRemainingSeconds(session.expiresAt, now) : null,
+    switchCount: session.switchCount ?? 0,
+    ...(switchPolicy ? { switchPolicy } : {}),
+    package: session.package
+      ? projectPublicPackage(session.package, { showSpeedOnPortal })
+      : null,
+  };
+}
+
+/**
+ * Network-access session orchestrator. Strictly separated from financial state:
+ * router outages or retries update Session metadata only and never mutate Transaction.
+ */
+export function createSessionService({
+  prismaClient = prisma,
+  router = routerService,
+  queues = jobQueues,
+  realtime = realtimeEvents,
+  sms = smsService,
+  pricing = null,
+  switchConfig = config.deviceSwitch,
+  portalConfig = config.portal,
+  mpesaConfig = config.mpesa,
+  log = logger,
+} = {}) {
+  const resolvedPricing =
+    pricing || (prismaClient === prisma ? defaultPricingService : createPricingService({ prismaClient, log }));
+
+  async function getShowSpeed() {
+    try {
+      const s = await resolvedPricing.getSettings();
+      return Boolean(s?.showSpeedOnPortal);
+    } catch {
+      return false;
+    }
+  }
+  const effectiveSwitchConfig = {
+    maxPerSession: switchConfig?.maxPerSession ?? config.deviceSwitch.maxPerSession,
+    cooldownSeconds: switchConfig?.cooldownSeconds ?? config.deviceSwitch.cooldownSeconds,
+    otpTtlSeconds: switchConfig?.otpTtlSeconds ?? config.deviceSwitch.otpTtlSeconds,
+    otpMaxAttempts: switchConfig?.otpMaxAttempts ?? config.deviceSwitch.otpMaxAttempts,
+  };
+
+  function evaluateSwitchEligibility(session, now = new Date()) {
+    const switchesUsed = Number(session?.switchCount || 0);
+    const maxSwitches = effectiveSwitchConfig.maxPerSession;
+    const switchesRemaining = Math.max(0, maxSwitches - switchesUsed);
+
+    let cooldownRemainingSeconds = 0;
+    if (session?.lastSwitchedAt && effectiveSwitchConfig.cooldownSeconds > 0) {
+      const elapsedSec = Math.floor((now.getTime() - new Date(session.lastSwitchedAt).getTime()) / 1000);
+      cooldownRemainingSeconds = Math.max(0, effectiveSwitchConfig.cooldownSeconds - elapsedSec);
+    }
+
+    let switchBlockedReason = null;
+    if (switchesUsed >= maxSwitches) {
+      switchBlockedReason = 'SWITCH_LIMIT_REACHED';
+    } else if (cooldownRemainingSeconds > 0) {
+      switchBlockedReason = 'SWITCH_COOLDOWN_ACTIVE';
+    }
+
+    return {
+      canSwitchDevice: switchBlockedReason === null,
+      switchesUsed,
+      maxSwitches,
+      switchesRemaining,
+      cooldownRemainingSeconds,
+      switchBlockedReason,
+    };
+  }
+
+  async function recordSwitchAudit({
+    sessionId,
+    transactionId = null,
+    phone = null,
+    fromMacAddress,
+    toMacAddress,
+    ipAddress = null,
+    verificationMethod = 'sms_otp',
+    reason = 'device_switch',
+  }) {
+    if (!prismaClient.deviceSwitchAudit?.create) return null;
+    try {
+      return await prismaClient.deviceSwitchAudit.create({
+        data: {
+          sessionId,
+          transactionId,
+          phone,
+          fromMacAddress,
+          toMacAddress,
+          ipAddress,
+          verificationMethod,
+          reason,
+        },
+      });
+    } catch (error) {
+      log.warn({ err: error, sessionId }, 'Failed to write DeviceSwitchAudit row');
+      return null;
+    }
+  }
+
+  async function provisionSession(sessionId) {
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+      include: {
+        package: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            durationMinutes: true,
+            dataLimitMb: true,
+            downloadSpeedKbps: true,
+            uploadSpeedKbps: true,
+            maxDevices: true,
+          },
+        },
+      },
+    });
+
+    if (!session) {
+      throw new NotFoundError(`Session ${sessionId} not found`);
+    }
+
+    // Idempotent guard: already provisioned or already ended sessions are never re-provisioned.
+    if (session.status === 'ACTIVE') {
+      log.debug({ sessionId }, 'Session already ACTIVE; skipping duplicate provisioning');
+      return { provisioned: false, skipped: true, reason: 'already_active' };
+    }
+
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      log.debug({ sessionId, status: session.status }, 'Session already terminal; skipping provisioning');
+      return { provisioned: false, skipped: true, reason: 'terminal_status' };
+    }
+
+    await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        provisionAttempts: { increment: 1 },
+      },
+    });
+
+    let routerResult;
+    try {
+      routerResult = await router.grantAccess({
+        username: session.routerUsername,
+        password: session.routerPassword,
+        macAddress: session.macAddress,
+        ipAddress: session.ipAddress,
+        profileName: session.routerProfileName,
+        durationMinutes: session.durationMinutes,
+        dataLimitMb: session.package?.dataLimitMb ?? null,
+        maxDevices: Math.max(1, Number(session.package?.maxDevices ?? 1)),
+        comment: `session:${session.id}|tx:${session.transactionId}`,
+      });
+    } catch (error) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          provisionError: error.message?.slice(0, 500) || 'Router provisioning error',
+        },
+      });
+      throw error;
+    }
+
+    // Start the paid clock only once MikroTik confirms access so router outages never shortchange users.
+    const startsAt = new Date();
+    const expiresAt = new Date(startsAt.getTime() + session.durationMinutes * 60_000);
+
+    const updated = await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        status: 'ACTIVE',
+        routerUserId: routerResult.routerUserId ?? session.routerUserId,
+        startsAt,
+        expiresAt,
+        provisionError: null,
+      },
+    });
+
+    const remainingSeconds = computeRemainingSeconds(expiresAt, startsAt);
+
+    realtime.emitSessionActive(session.transactionId, {
+      transactionId: session.transactionId,
+      sessionId: updated.id,
+      status: 'ACTIVE',
+      startsAt,
+      expiresAt,
+      remainingSeconds,
+      loggedInImmediately: Boolean(routerResult.loggedInImmediately),
+      // Returned to the subscribed captive-portal client so it can auto-POST to MikroTik's
+      // link-login-only form whenever immediate server-side active login was skipped.
+      routerLogin: {
+        username: session.routerUsername,
+        password: session.routerPassword,
+      },
+    });
+
+    return {
+      provisioned: true,
+      session: updated,
+      loggedInImmediately: Boolean(routerResult.loggedInImmediately),
+    };
+  }
+
+  async function getCurrentSessionByMac(macAddress) {
+    const session = await prismaClient.session.findFirst({
+      where: {
+        macAddress,
+        status: { in: ['ACTIVE', 'PROVISIONING'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        package: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            durationMinutes: true,
+            downloadSpeedKbps: true,
+            uploadSpeedKbps: true,
+            dataLimitMb: true,
+            maxDevices: true,
+          },
+        },
+      },
+    });
+
+    if (!session) {
+      return null;
+    }
+
+    const now = new Date();
+    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          status: 'EXPIRED',
+          endedAt: session.expiresAt,
+        },
+      });
+      realtime.emitSessionExpired(session.transactionId, {
+        transactionId: session.transactionId,
+        sessionId: session.id,
+        status: 'EXPIRED',
+      });
+      return null;
+    }
+
+    const showSpeedOnPortal = await getShowSpeed();
+    return formatPublicSession(session, now, evaluateSwitchEligibility(session, now), {
+      showSpeedOnPortal,
+    });
+  }
+
+  /**
+   * R2 automatic portal detection on every portal open:
+   *   1. ACTIVE session for MAC -> return ACTIVE + routerLogin for automatic MikroTik login
+   *   2. PAID transaction with PROVISIONING or missing Session -> auto-retry provisioning & return PROVISIONING
+   *   3. Recent PENDING transaction for MAC -> return PENDING so portal resumes STK waiting screen
+   *   4. Otherwise -> return NONE so portal displays packages
+   */
+  async function getPortalDeviceStatus({ macAddress, ipAddress = null }) {
+    const now = new Date();
+    const showSpeedOnPortal = await getShowSpeed();
+
+    const session = await prismaClient.session.findFirst({
+      where: {
+        macAddress,
+        status: { in: ['ACTIVE', 'PROVISIONING'] },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        package: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            durationMinutes: true,
+            downloadSpeedKbps: true,
+            uploadSpeedKbps: true,
+            dataLimitMb: true,
+            maxDevices: true,
+          },
+        },
+      },
+    });
+
+    if (session) {
+      if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
+        await prismaClient.session.update({
+          where: { id: session.id },
+          data: { status: 'EXPIRED', endedAt: session.expiresAt },
+        });
+        realtime.emitSessionExpired(session.transactionId, {
+          transactionId: session.transactionId,
+          sessionId: session.id,
+          status: 'EXPIRED',
+        });
+      } else if (session.status === 'ACTIVE') {
+        return {
+          state: 'ACTIVE',
+          session: {
+            ...formatPublicSession(session, now, evaluateSwitchEligibility(session, now), {
+              showSpeedOnPortal,
+            }),
+            routerLogin: {
+              username: session.routerUsername,
+              password: session.routerPassword,
+            },
+          },
+          transaction: null,
+        };
+      } else if (session.status === 'PROVISIONING') {
+        if (ipAddress && ipAddress !== session.ipAddress) {
+          await prismaClient.session
+            .update({ where: { id: session.id }, data: { ipAddress } })
+            .catch(() => {});
+        }
+        let retryTriggered = false;
+        try {
+          if (queues?.enqueueProvisionSession) {
+            await queues.enqueueProvisionSession(
+              { sessionId: session.id, transactionId: session.transactionId },
+              { force: true },
+            );
+            retryTriggered = true;
+          }
+        } catch (error) {
+          log.warn({ err: error, sessionId: session.id }, 'Failed to re-enqueue provisioning on portal open');
+        }
+
+        return {
+          state: 'PROVISIONING',
+          retryTriggered,
+          session: formatPublicSession(session, now, evaluateSwitchEligibility(session, now), {
+            showSpeedOnPortal,
+          }),
+          transaction: session.transactionId
+            ? { transactionId: session.transactionId, status: 'PAID' }
+            : null,
+        };
+      }
+    }
+
+    // Case 2b: Transaction is PAID for this MAC, but no Session row exists yet (e.g. Redis outage).
+    if (prismaClient.transaction?.findFirst) {
+      const paidWithoutSession = await prismaClient.transaction.findFirst({
+        where: {
+          macAddress,
+          status: 'PAID',
+          session: null,
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          package: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              durationMinutes: true,
+              downloadSpeedKbps: true,
+              uploadSpeedKbps: true,
+              dataLimitMb: true,
+              maxDevices: true,
+            },
+          },
+        },
+      });
+
+      if (paidWithoutSession) {
+        const paidAtMs = new Date(paidWithoutSession.paidAt || paidWithoutSession.createdAt).getTime();
+        const durationMs = Math.max(60, Number(paidWithoutSession.package?.durationMinutes || 60)) * 60_000;
+        if (paidAtMs + durationMs > now.getTime()) {
+          let retryTriggered = false;
+          try {
+            if (queues?.enqueueAuthorizeSession) {
+              await queues.enqueueAuthorizeSession(
+                { transactionId: paidWithoutSession.id },
+                { force: true },
+              );
+              retryTriggered = true;
+            }
+          } catch (error) {
+            log.warn(
+              { err: error, transactionId: paidWithoutSession.id },
+              'Failed to re-enqueue authorize-session on portal open',
+            );
+          }
+
+          return {
+            state: 'PROVISIONING',
+            retryTriggered,
+            session: null,
+            transaction: {
+              transactionId: paidWithoutSession.id,
+              status: 'PAID',
+              amountKes: paidWithoutSession.amountKes,
+              mpesaReceiptNumber: paidWithoutSession.mpesaReceiptNumber,
+              paidAt: paidWithoutSession.paidAt,
+              createdAt: paidWithoutSession.createdAt,
+              package: projectPublicPackage(paidWithoutSession.package, { showSpeedOnPortal }),
+            },
+          };
+        }
+      }
+
+      // Case 3: Recent PENDING M-Pesa transaction for this MAC -> resume waiting screen.
+      const stkTimeoutMs = mpesaConfig?.stkPendingTimeoutMs || 300_000;
+      const pendingCutoff = new Date(now.getTime() - stkTimeoutMs);
+      const pendingTx = await prismaClient.transaction.findFirst({
+        where: {
+          macAddress,
+          status: 'PENDING',
+          createdAt: { gte: pendingCutoff },
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          package: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              durationMinutes: true,
+              downloadSpeedKbps: true,
+              uploadSpeedKbps: true,
+              dataLimitMb: true,
+              maxDevices: true,
+            },
+          },
+        },
+      });
+
+      if (pendingTx) {
+        return {
+          state: 'PENDING',
+          session: null,
+          transaction: {
+            transactionId: pendingTx.id,
+            checkoutRequestId: pendingTx.checkoutRequestId,
+            status: 'PENDING',
+            amountKes: pendingTx.amountKes,
+            createdAt: pendingTx.createdAt,
+            expiresAt: new Date(new Date(pendingTx.createdAt).getTime() + stkTimeoutMs),
+            package: projectPublicPackage(pendingTx.package, { showSpeedOnPortal }),
+          },
+        };
+      }
+    }
+
+    return {
+      state: 'NONE',
+      session: null,
+      transaction: null,
+    };
+  }
+
+  /**
+   * R2 "I already paid" recovery:
+   * Accepts a phone number OR M-Pesa receipt code, verifies the transaction is PAID with
+   * remaining time, and enforces R1 single-device binding:
+   *   - Same MAC -> restores/provisions immediately without paying again.
+   *   - Different MAC (other device or randomized phone MAC) -> refuses with 409
+   *     SESSION_BOUND_TO_OTHER_DEVICE and switch-device eligibility metadata so the customer
+   *     can verify their phone via SMS OTP and move the binding cleanly.
+   */
+  async function recoverPaidAccess({
+    identifier = null,
+    phone = null,
+    mpesaReceiptNumber = null,
+    macAddress,
+    ipAddress = null,
+  }) {
+    const now = new Date();
+    let resolvedPhone = phone || null;
+    let resolvedReceipt = mpesaReceiptNumber || null;
+
+    if (!resolvedPhone && !resolvedReceipt && identifier) {
+      const normalizedPhone = normalizeKenyanPhone(identifier);
+      if (normalizedPhone) {
+        resolvedPhone = normalizedPhone;
+      } else {
+        resolvedReceipt = String(identifier).trim().toUpperCase();
+      }
+    }
+
+    const pkgSelect = {
+      id: true,
+      code: true,
+      name: true,
+      durationMinutes: true,
+      downloadSpeedKbps: true,
+      uploadSpeedKbps: true,
+      dataLimitMb: true,
+      maxDevices: true,
+      routerProfileName: true,
+    };
+
+    let transaction = null;
+    let fallbackExpiredOrRevoked = null;
+    let fallbackPending = null;
+
+    if (resolvedReceipt) {
+      transaction = await prismaClient.transaction.findUnique({
+        where: { mpesaReceiptNumber: resolvedReceipt },
+        include: { package: { select: pkgSelect }, session: true },
+      });
+    } else if (resolvedPhone) {
+      const candidates = await prismaClient.transaction.findMany({
+        where: { phone: resolvedPhone },
+        orderBy: { createdAt: 'desc' },
+        take: 15,
+        include: { package: { select: pkgSelect }, session: true },
+      });
+
+      for (const tx of candidates) {
+        if (tx.status === 'PENDING' && !fallbackPending) {
+          const stkTimeoutMs = mpesaConfig?.stkPendingTimeoutMs || 300_000;
+          if (new Date(tx.createdAt).getTime() + stkTimeoutMs > now.getTime()) {
+            fallbackPending = tx;
+          }
+          continue;
+        }
+        if (tx.status !== 'PAID') continue;
+
+        const sess = tx.session;
+        if (sess) {
+          if (sess.status === 'REVOKED' || sess.status === 'EXPIRED') {
+            if (!fallbackExpiredOrRevoked) fallbackExpiredOrRevoked = tx;
+            continue;
+          }
+          if (sess.status === 'ACTIVE' && sess.expiresAt && new Date(sess.expiresAt) <= now) {
+            await prismaClient.session.update({
+              where: { id: sess.id },
+              data: { status: 'EXPIRED', endedAt: sess.expiresAt },
+            });
+            if (!fallbackExpiredOrRevoked) fallbackExpiredOrRevoked = tx;
+            continue;
+          }
+          transaction = tx;
+          break;
+        } else {
+          const paidAtMs = new Date(tx.paidAt || tx.createdAt).getTime();
+          const durationMs = Math.max(1, Number(tx.package?.durationMinutes || 60)) * 60_000;
+          if (paidAtMs + durationMs > now.getTime()) {
+            transaction = tx;
+            break;
+          }
+          if (!fallbackExpiredOrRevoked) fallbackExpiredOrRevoked = tx;
+        }
+      }
+
+      if (!transaction) {
+        if (fallbackPending) {
+          throw new AppError(
+            'Your M-Pesa payment is still awaiting confirmation. Please complete the PIN prompt on your phone.',
+            {
+              statusCode: 409,
+              code: 'PAYMENT_PENDING',
+              details: { transactionId: fallbackPending.id },
+            },
+          );
+        }
+        if (fallbackExpiredOrRevoked) {
+          throw new AppError(
+            'Your previous WiFi pass has already expired or ended. Choose a package to reconnect.',
+            { statusCode: 409, code: 'SESSION_EXPIRED' },
+          );
+        }
+      }
+    }
+
+    if (!transaction) {
+      throw new NotFoundError(
+        'No active paid WiFi pass was found for that phone number or M-Pesa receipt.',
+      );
+    }
+
+    if (transaction.status === 'PENDING') {
+      throw new AppError(
+        'This M-Pesa payment is still pending confirmation. Enter your PIN or wait a moment.',
+        {
+          statusCode: 409,
+          code: 'PAYMENT_PENDING',
+          details: { transactionId: transaction.id },
+        },
+      );
+    }
+
+    if (transaction.status !== 'PAID') {
+      throw new ConflictError('That payment did not complete successfully, so no WiFi pass was created.');
+    }
+
+    let session = transaction.session;
+    if (session) {
+      if (session.status === 'REVOKED') {
+        throw new ConflictError('This WiFi pass was revoked and can no longer be used.');
+      }
+      if (
+        session.status === 'EXPIRED' ||
+        (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now)
+      ) {
+        if (session.status === 'ACTIVE') {
+          await prismaClient.session.update({
+            where: { id: session.id },
+            data: { status: 'EXPIRED', endedAt: session.expiresAt },
+          });
+        }
+        throw new AppError('This WiFi pass has already expired.', {
+          statusCode: 409,
+          code: 'SESSION_EXPIRED',
+        });
+      }
+    } else {
+      const paidAtMs = new Date(transaction.paidAt || transaction.createdAt).getTime();
+      const durationMs = Math.max(1, Number(transaction.package?.durationMinutes || 60)) * 60_000;
+      if (paidAtMs + durationMs <= now.getTime()) {
+        throw new AppError('This WiFi pass has already expired.', {
+          statusCode: 409,
+          code: 'SESSION_EXPIRED',
+        });
+      }
+    }
+
+    const boundMac = session?.macAddress || transaction.macAddress;
+
+    // Same device MAC -> restore or trigger provisioning immediately without counting as a switch.
+    if (boundMac === macAddress) {
+      const showSpeedOnPortal = await getShowSpeed();
+      if (session && session.status === 'ACTIVE') {
+        return {
+          outcome: 'CONNECTED',
+          ...formatPublicSession(
+            { ...session, package: transaction.package },
+            now,
+            evaluateSwitchEligibility(session, now),
+            { showSpeedOnPortal },
+          ),
+          routerLogin: {
+            username: session.routerUsername,
+            password: session.routerPassword,
+          },
+        };
+      }
+
+      let retryTriggered = false;
+      try {
+        if (session && queues?.enqueueProvisionSession) {
+          await queues.enqueueProvisionSession(
+            { sessionId: session.id, transactionId: transaction.id },
+            { force: true },
+          );
+          retryTriggered = true;
+        } else if (!session && queues?.enqueueAuthorizeSession) {
+          await queues.enqueueAuthorizeSession(
+            { transactionId: transaction.id },
+            { force: true },
+          );
+          retryTriggered = true;
+        }
+      } catch (error) {
+        log.warn({ err: error, transactionId: transaction.id }, 'Failed to re-enqueue provisioning in recover');
+      }
+
+      return {
+        outcome: 'PROVISIONING',
+        retryTriggered,
+        transactionId: transaction.id,
+        sessionId: session?.id || null,
+        status: 'PROVISIONING',
+        macAddress,
+        mpesaReceiptNumber: transaction.mpesaReceiptNumber,
+        package: projectPublicPackage(transaction.package, { showSpeedOnPortal }),
+      };
+    }
+
+    // Different MAC -> refuse immediate access; ensure a Session record exists so SMS switch-device can target it.
+    if (!session) {
+      const creds = generateRouterCredentials();
+      session = await prismaClient.session.create({
+        data: {
+          transactionId: transaction.id,
+          customerId: transaction.customerId,
+          packageId: transaction.packageId,
+          macAddress: transaction.macAddress,
+          ipAddress: transaction.ipAddress,
+          routerUsername: creds.routerUsername,
+          routerPassword: creds.routerPassword,
+          routerProfileName: transaction.package?.routerProfileName || 'default',
+          durationMinutes: transaction.package?.durationMinutes || 60,
+          status: 'PROVISIONING',
+        },
+      });
+    }
+
+    const eligibility = evaluateSwitchEligibility(session, now);
+    const remainingSeconds =
+      session.status === 'ACTIVE'
+        ? computeRemainingSeconds(session.expiresAt, now)
+        : (session.durationMinutes || 0) * 60;
+
+    throw new AppError(
+      'This paid WiFi pass is already bound to another device. Verify your M-Pesa phone number with an SMS code to switch it to this device.',
+      {
+        statusCode: 409,
+        code: 'SESSION_BOUND_TO_OTHER_DEVICE',
+        details: {
+          sessionId: session.id,
+          transactionId: transaction.id,
+          maskedPhone: maskPhoneNumber(transaction.phone),
+          maskedBoundMac: maskMacAddress(boundMac),
+          packageName: transaction.package?.name || null,
+          expiresAt: session.expiresAt,
+          remainingSeconds,
+          ...eligibility,
+          macRandomizationHint: true,
+        },
+      },
+    );
+  }
+
+  /**
+   * R1 Switch Device — Step 1: Verify owner phone, enforce switch limit & cool-down,
+   * store hashed 6-digit OTP, and send code via the pluggable SMS interface.
+   */
+  async function requestDeviceSwitch({ sessionId, phone, newMacAddress, ipAddress = null }) {
+    const now = new Date();
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+      include: {
+        transaction: { select: { id: true, phone: true, status: true } },
+        customer: { select: { id: true, phone: true } },
+        package: { select: { id: true, name: true, maxDevices: true } },
+      },
+    });
+
+    if (!session) {
+      throw new NotFoundError('WiFi session not found');
+    }
+
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      throw new ConflictError('This WiFi session has already expired or been revoked');
+    }
+
+    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: { status: 'EXPIRED', endedAt: session.expiresAt },
+      });
+      throw new AppError('This WiFi session has already expired.', {
+        statusCode: 409,
+        code: 'SESSION_EXPIRED',
+      });
+    }
+
+    const ownerPhone = session.transaction?.phone || session.customer?.phone || null;
+    if (!ownerPhone) {
+      throw new ForbiddenError('This session does not have a verified phone number for device switching');
+    }
+
+    if (ownerPhone !== phone) {
+      throw new ForbiddenError('Phone number does not match the payment for this WiFi pass');
+    }
+
+    if (session.macAddress === newMacAddress) {
+      throw new ConflictError('This device is already connected to that WiFi session');
+    }
+
+    // Refuse moving onto a MAC that already owns another live session.
+    const existingOnTarget = await prismaClient.session.findFirst({
+      where: {
+        macAddress: newMacAddress,
+        OR: [
+          { status: 'PROVISIONING' },
+          { status: 'ACTIVE', expiresAt: { gt: now } },
+          { status: 'ACTIVE', expiresAt: null },
+        ],
+      },
+      select: { id: true },
+    });
+    if (existingOnTarget && existingOnTarget.id !== session.id) {
+      throw new ConflictError('This device already has an active WiFi session');
+    }
+
+    const eligibility = evaluateSwitchEligibility(session, now);
+    if (!eligibility.canSwitchDevice) {
+      if (eligibility.switchBlockedReason === 'SWITCH_LIMIT_REACHED') {
+        throw new AppError(
+          `This WiFi pass has reached its maximum of ${eligibility.maxSwitches} device switch${eligibility.maxSwitches === 1 ? '' : 'es'}.`,
+          {
+            statusCode: 403,
+            code: 'SWITCH_LIMIT_REACHED',
+            details: eligibility,
+          },
+        );
+      }
+      throw new AppError(
+        `Please wait ${eligibility.cooldownRemainingSeconds} seconds before switching this session again.`,
+        {
+          statusCode: 429,
+          code: 'SWITCH_COOLDOWN_ACTIVE',
+          details: {
+            ...eligibility,
+            retryAfterSeconds: eligibility.cooldownRemainingSeconds,
+          },
+        },
+      );
+    }
+
+    // Invalidate any prior open OTP challenges for this session.
+    if (prismaClient.deviceSwitchOtp?.updateMany) {
+      await prismaClient.deviceSwitchOtp.updateMany({
+        where: { sessionId: session.id, consumedAt: null },
+        data: { consumedAt: now },
+      });
+    }
+
+    const challengeId = crypto.randomUUID();
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    const codeHash = hashSwitchOtp(challengeId, otpCode);
+    const ttlSeconds = effectiveSwitchConfig.otpTtlSeconds;
+    const expiresAt = new Date(now.getTime() + ttlSeconds * 1000);
+
+    await prismaClient.deviceSwitchOtp.create({
+      data: {
+        id: challengeId,
+        sessionId: session.id,
+        phone: ownerPhone,
+        fromMacAddress: session.macAddress,
+        toMacAddress: newMacAddress,
+        codeHash,
+        attempts: 0,
+        maxAttempts: effectiveSwitchConfig.otpMaxAttempts,
+        expiresAt,
+      },
+    });
+
+    const brand = portalConfig?.brandName || config.portal.brandName || 'WiFi Hotspot';
+    const ttlMinutes = Math.max(1, Math.round(ttlSeconds / 60));
+    const smsText = `Your ${brand} device-switch code is ${otpCode}. Valid for ${ttlMinutes} min. Do not share this code.`;
+
+    await sms.sendSms({
+      to: ownerPhone,
+      message: smsText,
+      category: 'device_switch_otp',
+      metadata: {
+        sessionId: session.id,
+        challengeId,
+        ipAddress,
+      },
+    });
+
+    log.info(
+      {
+        sessionId: session.id,
+        challengeId,
+        phone: maskPhoneNumber(ownerPhone),
+        fromMac: session.macAddress,
+        toMac: newMacAddress,
+      },
+      'Issued SMS OTP for WiFi session device switch',
+    );
+
+    return {
+      challengeId,
+      sessionId: session.id,
+      maskedPhone: maskPhoneNumber(ownerPhone),
+      expiresAt,
+      expiresInSeconds: ttlSeconds,
+      switchesUsed: eligibility.switchesUsed,
+      maxSwitches: eligibility.maxSwitches,
+      switchesRemaining: eligibility.switchesRemaining,
+    };
+  }
+
+  /**
+   * R1 Switch Device — Step 2: Verify the 6-digit SMS code, enforce limits & cool-down again,
+   * move the router MAC binding (disconnecting the previous device), update session counters,
+   * and write an immutable DeviceSwitchAudit entry.
+   */
+  async function verifyDeviceSwitch({ challengeId, code, macAddress, ipAddress = null }) {
+    const now = new Date();
+    const challenge = await prismaClient.deviceSwitchOtp.findUnique({
+      where: { id: challengeId },
+      include: {
+        session: {
+          include: {
+            package: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                durationMinutes: true,
+                downloadSpeedKbps: true,
+                uploadSpeedKbps: true,
+                dataLimitMb: true,
+                maxDevices: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!challenge || !challenge.session) {
+      throw new NotFoundError('Verification code challenge was not found. Request a new SMS code.');
+    }
+
+    if (challenge.consumedAt) {
+      throw new AppError('This verification code has already been used or superseded. Request a new code.', {
+        statusCode: 409,
+        code: 'OTP_ALREADY_USED',
+      });
+    }
+
+    if (new Date(challenge.expiresAt) <= now) {
+      throw new AppError('This verification code has expired. Request a new SMS code.', {
+        statusCode: 410,
+        code: 'OTP_EXPIRED',
+      });
+    }
+
+    if (challenge.toMacAddress !== macAddress) {
+      throw new ForbiddenError('This verification code was requested for a different device.');
+    }
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      throw new AppError('Too many incorrect code attempts. Please request a new SMS code.', {
+        statusCode: 429,
+        code: 'OTP_MAX_ATTEMPTS',
+      });
+    }
+
+    const expectedHash = hashSwitchOtp(challenge.id, code);
+    if (!safeEqualHex(expectedHash, challenge.codeHash)) {
+      const nextAttempts = challenge.attempts + 1;
+      const locked = nextAttempts >= challenge.maxAttempts;
+      await prismaClient.deviceSwitchOtp.update({
+        where: { id: challenge.id },
+        data: {
+          attempts: nextAttempts,
+          ...(locked ? { consumedAt: now } : {}),
+        },
+      });
+
+      if (locked) {
+        throw new AppError('Too many incorrect code attempts. Please request a new SMS code.', {
+          statusCode: 429,
+          code: 'OTP_MAX_ATTEMPTS',
+        });
+      }
+
+      throw new AppError('Invalid verification code. Please check your SMS and try again.', {
+        statusCode: 400,
+        code: 'INVALID_OTP',
+        details: {
+          attemptsRemaining: challenge.maxAttempts - nextAttempts,
+        },
+      });
+    }
+
+    const session = challenge.session;
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      throw new ConflictError('This WiFi session has already expired or been revoked');
+    }
+    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: { status: 'EXPIRED', endedAt: session.expiresAt },
+      });
+      throw new AppError('This WiFi session has already expired.', {
+        statusCode: 409,
+        code: 'SESSION_EXPIRED',
+      });
+    }
+
+    // Re-check limits & cool-down right before moving the binding to prevent concurrent bypass.
+    const eligibility = evaluateSwitchEligibility(session, now);
+    if (!eligibility.canSwitchDevice) {
+      const statusCode = eligibility.switchBlockedReason === 'SWITCH_COOLDOWN_ACTIVE' ? 429 : 403;
+      throw new AppError('This session cannot be switched right now.', {
+        statusCode,
+        code: eligibility.switchBlockedReason,
+        details: eligibility,
+      });
+    }
+
+    // Atomically consume the OTP challenge so concurrent calls cannot replay the same code.
+    if (prismaClient.deviceSwitchOtp.updateMany) {
+      const consumed = await prismaClient.deviceSwitchOtp.updateMany({
+        where: { id: challenge.id, consumedAt: null },
+        data: { consumedAt: now },
+      });
+      if (consumed && typeof consumed.count === 'number' && consumed.count === 0) {
+        throw new AppError('This verification code has already been used.', {
+          statusCode: 409,
+          code: 'OTP_ALREADY_USED',
+        });
+      }
+    } else {
+      await prismaClient.deviceSwitchOtp.update({
+        where: { id: challenge.id },
+        data: { consumedAt: now },
+      });
+    }
+
+    const oldMacAddress = session.macAddress;
+    let routerResult = { routerUserId: session.routerUserId, loggedInImmediately: false };
+
+    if (session.status === 'ACTIVE') {
+      routerResult = await router.updateDeviceBinding({
+        routerUserId: session.routerUserId,
+        username: session.routerUsername,
+        password: session.routerPassword,
+        oldMacAddress,
+        newMacAddress: macAddress,
+        ipAddress,
+      });
+    }
+
+    const updatedSession = await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        macAddress,
+        ipAddress: ipAddress ?? session.ipAddress,
+        routerUserId: routerResult.routerUserId ?? session.routerUserId,
+        switchCount: (session.switchCount || 0) + 1,
+        lastSwitchedAt: now,
+      },
+    });
+
+    if (session.status === 'PROVISIONING') {
+      try {
+        await provisionSession(session.id);
+      } catch {
+        if (queues?.enqueueProvisionSession) {
+          await queues
+            .enqueueProvisionSession(
+              { sessionId: session.id, transactionId: session.transactionId },
+              { force: true },
+            )
+            .catch(() => {});
+        }
+      }
+    }
+
+    if (session.customerId && prismaClient.customer?.update) {
+      await prismaClient.customer
+        .update({
+          where: { id: session.customerId },
+          data: { lastMacAddress: macAddress },
+        })
+        .catch((err) => {
+          log.warn({ err, customerId: session.customerId }, 'Failed to update customer lastMacAddress');
+        });
+    }
+
+    await recordSwitchAudit({
+      sessionId: session.id,
+      transactionId: session.transactionId,
+      phone: challenge.phone,
+      fromMacAddress: oldMacAddress,
+      toMacAddress: macAddress,
+      ipAddress,
+      verificationMethod: 'sms_otp',
+      reason: 'device_switch',
+    });
+
+    const refreshed =
+      (await prismaClient.session.findUnique({
+        where: { id: session.id },
+        include: { package: true },
+      })) || { ...updatedSession, package: session.package };
+
+    const nextPolicy = evaluateSwitchEligibility(refreshed, now);
+
+    log.info(
+      {
+        sessionId: session.id,
+        fromMac: oldMacAddress,
+        toMac: macAddress,
+        switchCount: refreshed.switchCount,
+        maxSwitches: nextPolicy.maxSwitches,
+      },
+      'Completed SMS-verified device switch for WiFi session',
+    );
+
+    const showSpeedOnPortal = await getShowSpeed();
+    return {
+      ...formatPublicSession({ ...refreshed, package: session.package }, now, nextPolicy, {
+        showSpeedOnPortal,
+      }),
+      loggedInImmediately: Boolean(routerResult.loggedInImmediately),
+      routerLogin: {
+        username: session.routerUsername,
+        password: session.routerPassword,
+      },
+    };
+  }
+
+  /**
+   * Re-bind an active paid session to a device's current MAC/IP after MAC randomization
+   * or DHCP lease changes. Requires the private M-Pesa receipt number to prevent session hijacking.
+   */
+  async function reconnectSession({ mpesaReceiptNumber, phone = null, macAddress, ipAddress = null }) {
+    const transaction = await prismaClient.transaction.findUnique({
+      where: { mpesaReceiptNumber },
+      include: {
+        package: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            durationMinutes: true,
+            downloadSpeedKbps: true,
+            uploadSpeedKbps: true,
+            dataLimitMb: true,
+            maxDevices: true,
+          },
+        },
+        session: true,
+      },
+    });
+
+    if (!transaction) {
+      throw new NotFoundError('No payment found for that M-Pesa receipt number');
+    }
+
+    if (phone && transaction.phone !== phone) {
+      throw new ForbiddenError('Phone number does not match the M-Pesa receipt');
+    }
+
+    if (transaction.status !== 'PAID' || !transaction.session) {
+      throw new ConflictError('This payment does not have an active WiFi session');
+    }
+
+    const session = transaction.session;
+    const now = new Date();
+
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      throw new ConflictError('This WiFi session has already expired or been revoked');
+    }
+
+    if (session.status === 'PROVISIONING') {
+      const oldMac = session.macAddress;
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          macAddress,
+          ...(ipAddress ? { ipAddress } : {}),
+        },
+      });
+
+      if (oldMac !== macAddress) {
+        await recordSwitchAudit({
+          sessionId: session.id,
+          transactionId: transaction.id,
+          phone: transaction.phone,
+          fromMacAddress: oldMac,
+          toMacAddress: macAddress,
+          ipAddress,
+          verificationMethod: 'receipt_reconnect',
+          reason: 'receipt_reconnect',
+        });
+      }
+
+      await queues.enqueueProvisionSession({
+        sessionId: session.id,
+        transactionId: transaction.id,
+      });
+
+      const showSpeedOnPortal = await getShowSpeed();
+      return {
+        ...formatPublicSession({ ...session, macAddress, package: transaction.package }, now, null, {
+          showSpeedOnPortal,
+        }),
+        loggedInImmediately: false,
+      };
+    }
+
+    if (session.expiresAt && new Date(session.expiresAt) <= now) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          status: 'EXPIRED',
+          endedAt: session.expiresAt,
+        },
+      });
+      throw new ConflictError('This WiFi session has expired');
+    }
+
+    const oldMacAddress = session.macAddress;
+    const routerResult = await router.updateDeviceBinding({
+      routerUserId: session.routerUserId,
+      username: session.routerUsername,
+      password: session.routerPassword,
+      oldMacAddress,
+      newMacAddress: macAddress,
+      ipAddress,
+    });
+
+    const macChanged = oldMacAddress !== macAddress;
+    const updatedSession = await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        macAddress,
+        ipAddress: ipAddress ?? session.ipAddress,
+        routerUserId: routerResult.routerUserId ?? session.routerUserId,
+        ...(macChanged ? { switchCount: (session.switchCount || 0) + 1, lastSwitchedAt: now } : {}),
+      },
+    });
+
+    if (macChanged) {
+      await recordSwitchAudit({
+        sessionId: session.id,
+        transactionId: transaction.id,
+        phone: transaction.phone,
+        fromMacAddress: oldMacAddress,
+        toMacAddress: macAddress,
+        ipAddress,
+        verificationMethod: 'receipt_reconnect',
+        reason: 'receipt_reconnect',
+      });
+    }
+
+    // Update customer's last known MAC (best-effort) so portal recognition stays fresh.
+    try {
+      await prismaClient.customer.update({
+        where: { id: transaction.customerId },
+        data: { lastMacAddress: macAddress },
+      });
+    } catch (error) {
+      log.warn({ err: error, customerId: transaction.customerId }, 'Failed to update customer lastMacAddress');
+    }
+
+    const showSpeedOnPortal = await getShowSpeed();
+    return {
+      ...formatPublicSession({ ...updatedSession, package: transaction.package }, now, null, {
+        showSpeedOnPortal,
+      }),
+      loggedInImmediately: Boolean(routerResult.loggedInImmediately),
+      routerLogin: {
+        username: session.routerUsername,
+        password: session.routerPassword,
+      },
+    };
+  }
+
+  async function revokeSession(sessionId) {
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+    });
+
+    if (!session) {
+      throw new NotFoundError('Session not found');
+    }
+
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      return {
+        revoked: false,
+        alreadyEnded: true,
+        sessionId: session.id,
+        status: session.status,
+      };
+    }
+
+    await router.revokeAccess({
+      routerUserId: session.routerUserId,
+      username: session.routerUsername,
+      macAddress: session.macAddress,
+    });
+
+    const endedAt = new Date();
+    await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        status: 'REVOKED',
+        endedAt,
+      },
+    });
+
+    realtime.emitSessionExpired(session.transactionId, {
+      transactionId: session.transactionId,
+      sessionId: session.id,
+      status: 'REVOKED',
+      endedAt,
+    });
+
+    return {
+      revoked: true,
+      alreadyEnded: false,
+      sessionId: session.id,
+      status: 'REVOKED',
+      endedAt,
+    };
+  }
+
+  /**
+   * Periodic background reconciliation:
+   * 1. Marks elapsed ACTIVE sessions EXPIRED and cleans stale router user entries
+   *    (RouterOS limit-uptime already enforced cutoff in hardware).
+   * 2. Self-heals stuck PROVISIONING sessions (e.g. if Redis blipped right after a PAID callback).
+   */
+  async function reconcileSessions({
+    batchSize = 100,
+    stuckProvisioningAgeMs = 60_000,
+    maxAutoRecoveryAttempts = 5,
+  } = {}) {
+    const now = new Date();
+
+    const expiredSessions = await prismaClient.session.findMany({
+      where: {
+        status: 'ACTIVE',
+        expiresAt: { lte: now },
+      },
+      take: batchSize,
+      orderBy: { expiresAt: 'asc' },
+    });
+
+    let expiredCount = 0;
+    let routerCleanupErrors = 0;
+
+    for (const session of expiredSessions) {
+      try {
+        await router.revokeAccess({
+          routerUserId: session.routerUserId,
+          username: session.routerUsername,
+          macAddress: session.macAddress,
+        });
+      } catch (error) {
+        // Router cleanup is best-effort because MikroTik limit-uptime already cut off traffic.
+        routerCleanupErrors += 1;
+        log.warn(
+          { err: error, sessionId: session.id, username: session.routerUsername },
+          'Failed to clean expired user from router during reconciliation',
+        );
+      }
+
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          status: 'EXPIRED',
+          endedAt: session.expiresAt ?? now,
+        },
+      });
+
+      realtime.emitSessionExpired(session.transactionId, {
+        transactionId: session.transactionId,
+        sessionId: session.id,
+        status: 'EXPIRED',
+      });
+
+      expiredCount += 1;
+    }
+
+    const stuckCutoff = new Date(now.getTime() - stuckProvisioningAgeMs);
+    const stuckProvisioning = await prismaClient.session.findMany({
+      where: {
+        status: 'PROVISIONING',
+        createdAt: { lte: stuckCutoff },
+        provisionAttempts: { lt: maxAutoRecoveryAttempts },
+      },
+      take: batchSize,
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, transactionId: true },
+    });
+
+    let recoveredCount = 0;
+    for (const session of stuckProvisioning) {
+      try {
+        await queues.enqueueProvisionSession({
+          sessionId: session.id,
+          transactionId: session.transactionId,
+        });
+        recoveredCount += 1;
+      } catch (error) {
+        log.warn(
+          { err: error, sessionId: session.id },
+          'Failed to re-enqueue stuck PROVISIONING session during reconciliation',
+        );
+      }
+    }
+
+    if (expiredCount > 0 || recoveredCount > 0) {
+      log.info(
+        { expiredCount, routerCleanupErrors, recoveredCount },
+        'Session reconciliation sweep completed',
+      );
+    }
+
+    return { expiredCount, routerCleanupErrors, recoveredCount };
+  }
+
+  return {
+    evaluateSwitchEligibility,
+    provisionSession,
+    getCurrentSessionByMac,
+    getPortalDeviceStatus,
+    recoverPaidAccess,
+    requestDeviceSwitch,
+    verifyDeviceSwitch,
+    reconnectSession,
+    revokeSession,
+    reconcileSessions,
+  };
+}
+
+export const sessionService = createSessionService();
+export default sessionService;
