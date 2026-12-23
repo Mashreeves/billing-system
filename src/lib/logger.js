@@ -14,18 +14,35 @@ const transport = config.isDev
 
 export const logger = pino({
   level: config.logLevel,
-  // Redact credentials and tokens globally so accidental object logging cannot leak secrets.
+  // Redact credentials, cookies, OTPs, and API keys globally so logs can never leak secrets.
   redact: {
     paths: [
       'req.headers.authorization',
       'req.headers.cookie',
+      'req.headers["x-csrf-token"]',
       'req.headers["x-mpesa-callback-secret"]',
+      'req.headers.apikey',
+      'req.headers["apiKey"]',
+      'res.headers["set-cookie"]',
       'req.query.token',
       '*.password',
       '*.passwordHash',
+      '*.currentPassword',
+      '*.newPassword',
+      '*.routerPassword',
       '*.passkey',
       '*.secret',
       '*.consumerSecret',
+      '*.callbackSecret',
+      '*.jwtSecret',
+      '*.encryptionKey',
+      '*.apiKey',
+      '*.africasTalkingApiKey',
+      '*.webhookToken',
+      '*.accessToken',
+      '*.otpCode',
+      'err.config.headers.Authorization',
+      'err.config.headers.apiKey',
     ],
     censor: '[REDACTED]',
   },

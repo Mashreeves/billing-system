@@ -38,7 +38,8 @@ export function createApp(deps = {}) {
         directives: {
           defaultSrc: ["'self'"],
           scriptSrc: ["'self'"],
-          styleSrc: ["'self'"],
+          // Strict 'self' + exact SHA-256 hash for @radix-ui/react-dialog's react-remove-scroll lock (zero 'unsafe-inline')
+          styleSrc: ["'self'", "'sha256-nzTgYzXYDNe6BAHiiI7NNlfK8n/auuOAhh2t92YvuXo='"],
           imgSrc: ["'self'", 'data:'],
           connectSrc: ["'self'", 'ws:', 'wss:'],
           formAction: ["'self'", 'http:', 'https:'],
@@ -86,6 +87,11 @@ export function createApp(deps = {}) {
 
   // Small body cap defends public endpoints against oversized JSON payloads.
   app.use(express.json({ limit: '100kb' }));
+
+  // Avoid browser console 404 noise on automatic /favicon.ico probes
+  app.get('/favicon.ico', (_req, res) => {
+    res.status(204).end();
+  });
 
   // Preserve MikroTik hotspot query parameters (?mac=...&ip=...) when redirecting / -> /portal/
   app.get('/', (req, res) => {

@@ -6,6 +6,21 @@ import { useAuth } from '../lib/auth';
 import { useTheme } from '../lib/theme';
 import { useToast } from '../components/ToastProvider';
 
+export function sanitizeInternalPath(rawPath: unknown): string {
+  if (typeof rawPath !== 'string') return '/';
+  const trimmed = rawPath.trim();
+  // Reject protocol-relative URLs (//evil.com), backslashes (\evil.com), control chars/tabs, or non-root paths
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    /[\\\t\r\n]/.test(trimmed) ||
+    trimmed === '/login'
+  ) {
+    return '/';
+  }
+  return trimmed;
+}
+
 export function LoginPage() {
   const { isAuthenticated, mustChangePassword, login } = useAuth();
   const { theme, toggleTheme } = useTheme();
@@ -18,7 +33,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const fromPath = (location.state as { from?: string } | null)?.from || '/';
+  const fromPath = sanitizeInternalPath((location.state as { from?: string } | null)?.from);
 
   if (isAuthenticated) {
     return <Navigate to={mustChangePassword ? '/change-password' : fromPath} replace />;

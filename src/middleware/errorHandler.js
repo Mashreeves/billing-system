@@ -95,13 +95,19 @@ export function errorHandler(err, req, res, _next) {
     });
   }
 
-  // 5. Unexpected programmer or infrastructure errors
+  // 5. Unexpected programmer or infrastructure errors (never expose stack traces or DSNs to clients)
   reqLogger.error({ err }, 'Unhandled application error');
+
+  const rawMsg = typeof err?.message === 'string' ? err.message : '';
+  const sanitizedDevMsg =
+    rawMsg && !/(postgres(ql)?:\/\/|rediss?:\/\/|password=|apiKey)/i.test(rawMsg)
+      ? rawMsg.split(/\r?\n/)[0].slice(0, 200)
+      : 'Internal server error';
 
   return res.status(500).json({
     error: {
       code: 'INTERNAL_ERROR',
-      message: config.isProd ? 'An unexpected internal error occurred' : err.message || 'Internal server error',
+      message: config.isProd ? 'An unexpected internal error occurred' : sanitizedDevMsg,
       requestId: req.id,
     },
   });

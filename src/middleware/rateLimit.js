@@ -139,3 +139,14 @@ export const deviceSwitchTargetRateLimiter = createRateLimiter({
     return `switch-target:${phone || challengeId || mac || req.ip}`;
   },
 });
+
+// High-ceiling flood limiter for M-Pesa callback endpoints (blocks brute-force secret probing
+// without throttling legitimate Safaricom webhook bursts).
+export const mpesaCallbackRateLimiter = createRateLimiter({
+  windowMs: config.rateLimit.callbackWindowMs,
+  max: config.rateLimit.callbackMaxRequests,
+  message: 'Too many callback requests from this IP.',
+  keyGenerator(req) {
+    return `mpesa-cb:${req.ip}`;
+  },
+});

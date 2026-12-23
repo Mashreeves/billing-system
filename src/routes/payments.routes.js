@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { createPaymentsController } from '../controllers/payments.controller.js';
 import { createMpesaCallbackGuard } from '../middleware/mpesaSecurity.js';
 import {
+  mpesaCallbackRateLimiter,
   publicRateLimiter,
   stkPushIpRateLimiter,
   stkPushPhoneRateLimiter,
@@ -37,7 +38,12 @@ export function createPaymentsRouter({ billingService, mpesaConfig } = {}) {
   );
 
   // Legacy callback alias (query token) kept for backwards compatibility.
-  router.post('/mpesa/callback', callbackGuard, controller.handleMpesaCallback);
+  router.post(
+    '/mpesa/callback',
+    mpesaCallbackRateLimiter,
+    callbackGuard,
+    controller.handleMpesaCallback,
+  );
 
   router.get(
     '/:transactionId/status',
@@ -60,7 +66,12 @@ export function createMpesaCallbackRouter({ billingService, mpesaConfig } = {}) 
 
   // Raw callback payload is intentionally NOT rejected by Zod before archiving
   // so every inbound Safaricom request (valid, invalid, or duplicate) is stored.
-  router.post('/callback/:secret', callbackGuard, controller.handleMpesaCallback);
+  router.post(
+    '/callback/:secret',
+    mpesaCallbackRateLimiter,
+    callbackGuard,
+    controller.handleMpesaCallback,
+  );
 
   return router;
 }

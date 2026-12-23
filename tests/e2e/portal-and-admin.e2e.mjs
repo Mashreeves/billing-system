@@ -1,0 +1,492 @@
+/**
+ * Playwright End-to-End Test Suite (Stage G):
+ * Runs a REAL Express + Socket.IO server backed by an isolated PostgreSQL test
+ * database (`wifi_billing_test`) and the mock router driver.
+ *
+ * Daraja STK Push is stubbed ONLY inside this automated E2E harness so we can
+ * verify the full browser experience end-to-end without real M-Pesa charges:
+ *   1. Captive Portal flow: open /portal -> verify zero console/CSP errors & no
+ *      speed chip -> select package -> enter phone -> accept terms -> click Pay
+ *      -> post realistic Daraja callback -> watch Socket.IO switch live UI to
+ *      "Welcome back" active session -> reload and verify automatic MAC detection.
+ *   2. Admin Dashboard flow: open /admin -> redirect to /admin/login -> login
+ *      (httpOnly cookie + CSRF) -> inspect Overview & Transactions -> navigate
+ *      to Sessions -> Revoke the active session with confirmation -> verify
+ *      status becomes REVOKED in UI, PostgreSQL test DB, and mock router ->
+ *      verify /admin/tether and /admin/notifications render with zero console errors.
+ */
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import bcrypt from 'bcryptjs';
+import dotenv from 'dotenv';
+import { chromium } from 'playwright-core';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PROJECT_ROOT = path.resolve(__dirname, '../..');
+
+dotenv.config({ path: path.join(PROJECT_ROOT, '.env') });
+
+function buildTestDatabaseUrl(baseUrlString) {
+  if (process.env.TEST_DATABASE_URL) {
+    return process.env.TEST_DATABASE_URL;
+  }
+  const u = new URL(baseUrlString);
+  u.pathname = '/wifi_billing_test';
+  return u.toString();
+}
+
+function findPsqlBinary() {
+  const candidates = [
+    'C:\\Program Files\\PostgreSQL\\16\\bin\\psql.exe',
+    'C:\\Program Files\\PostgreSQL\\15\\bin\\psql.exe',
+    'psql',
+  ];
+  for (const c of candidates) {
+    if (c === 'psql' || fs.existsSync(c)) return c;
+  }
+  return 'psql';
+}
+
+function findChromeExecutable() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROME_PATH,
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function ensureIsolatedTestDatabase(testDbUrl) {
+  const u = new URL(testDbUrl);
+  const dbName = u.pathname.replace(/^\//, '');
+  if (!/test/i.test(dbName)) {
+    throw new Error(`Refusing to run E2E against non-test database "${dbName}"`);
+  }
+
+  const psql = findPsqlBinary();
+  const env = { ...process.env, PGPASSWORD: decodeURIComponent(u.password || '') };
+  const exists = execFileSync(
+    psql,
+    [
+      '-h',
+      u.hostname,
+      '-p',
+      u.port || '5432',
+      '-U',
+      decodeURIComponent(u.username || 'postgres'),
+      '-d',
+      'postgres',
+      '-tAc',
+      `SELECT 1 FROM pg_database WHERE datname = '${dbName}'`,
+    ],
+    { env, encoding: 'utf8' },
+  ).trim();
+
+  if (exists !== '1') {
+    console.log(`[e2e] Creating isolated PostgreSQL test database "${dbName}"...`);
+    execFileSync(
+      psql,
+      [
+        '-h',
+        u.hostname,
+        '-p',
+        u.port || '5432',
+        '-U',
+        decodeURIComponent(u.username || 'postgres'),
+        '-d',
+        'postgres',
+        '-c',
+        `CREATE DATABASE "${dbName}"`,
+      ],
+      { env, stdio: 'inherit' },
+    );
+  }
+
+  // Apply committed Prisma migrations and seed idempotently against ONLY the test database
+  const prismaBin = path.join(PROJECT_ROOT, 'node_modules/prisma/build/index.js');
+  execFileSync(process.execPath, [prismaBin, 'migrate', 'deploy'], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, DATABASE_URL: testDbUrl },
+    stdio: 'pipe',
+  });
+  execFileSync(process.execPath, [path.join(PROJECT_ROOT, 'prisma/seed.js')], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, DATABASE_URL: testDbUrl },
+    stdio: 'pipe',
+  });
+}
+
+async function runE2E() {
+  if (!process.env.DATABASE_URL) {
+    throw new Error('DATABASE_URL is required in .env to derive the isolated test database URL');
+  }
+
+  const testDbUrl = buildTestDatabaseUrl(process.env.DATABASE_URL);
+  ensureIsolatedTestDatabase(testDbUrl);
+
+  // Configure isolated test environment BEFORE importing application modules
+  process.env.NODE_ENV = 'test';
+  process.env.LOG_LEVEL = 'silent';
+  process.env.ENABLE_WORKERS = 'false';
+  process.env.ROUTER_DRIVER = 'mock';
+  process.env.DATABASE_URL = testDbUrl;
+  process.env.JWT_SECRET = 'e2e-stage-g-jwt-secret-must-be-at-least-32-chars-long';
+  process.env.MPESA_CALLBACK_SECRET = 'e2e-stage-g-callback-secret-token';
+  process.env.ADMIN_COOKIE_SECURE = 'false';
+
+  const adminDistIndex = path.join(PROJECT_ROOT, 'admin/dist/index.html');
+  if (!fs.existsSync(adminDistIndex)) {
+    throw new Error('admin/dist/index.html missing — run "npm run admin:build" first');
+  }
+
+  const { PrismaClient } = await import('@prisma/client');
+  const testPrisma = new PrismaClient({ datasources: { db: { url: testDbUrl } } });
+
+  const { createApp } = await import('../../src/app.js');
+  const { parseStkCallback } = await import('../../src/lib/normalizers.js');
+  const { createAuthorizeSessionProcessor } = await import('../../src/jobs/authorize-session.js');
+  const { createAdminService } = await import('../../src/services/admin.service.js');
+  const { createBillingService } = await import('../../src/services/billing.service.js');
+  const { createDashboardService } = await import('../../src/services/dashboard.service.js');
+  const { createMockRouter } = await import('../../src/services/drivers/mock.router.js');
+  const { createNotificationService } = await import('../../src/services/notification.service.js');
+  const { createPricingService } = await import('../../src/services/pricing.service.js');
+  const { createSessionService } = await import('../../src/services/session.service.js');
+  const { createSmsService } = await import('../../src/services/sms.js');
+  const { createRealtimeEmitter, initSocketServer } = await import('../../src/sockets/index.js');
+
+  const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
+  const runId = crypto.randomBytes(3).toString('hex');
+  const e2eEmail = `e2e-owner-${runId}@test.local`;
+  const e2ePassword = 'E2eStrongOwner!2026';
+  const e2ePhone = `2547${Math.floor(10000000 + Math.random() * 89999999)}`;
+  const e2eMac = `AA:BB:CC:E2:${runId.slice(0, 2).toUpperCase()}:${runId.slice(2, 4).toUpperCase()}`;
+  const e2eReceipt = `E2E${runId.toUpperCase()}99`;
+  const stubCheckoutId = `ws_CO_E2E_${runId}`;
+  const callbackSecret = process.env.MPESA_CALLBACK_SECRET;
+
+  let server;
+  let ioServer;
+  let browser;
+  let e2eAdmin;
+  let createdTxId = null;
+
+  try {
+    // Ensure default portal speed setting is OFF on test DB
+    await testPrisma.pricingSettings.upsert({
+      where: { id: 'default' },
+      update: { showSpeedOnPortal: false },
+      create: { id: 'default', showSpeedOnPortal: false },
+    });
+
+    e2eAdmin = await testPrisma.adminUser.create({
+      data: {
+        email: e2eEmail,
+        passwordHash: await bcrypt.hash(e2ePassword, 10),
+        name: 'E2E Owner',
+        role: 'OWNER',
+        isActive: true,
+        mustChangePassword: false,
+      },
+    });
+
+    const mockRouter = createMockRouter({ log: silentLogger });
+    const realtime = createRealtimeEmitter(() => ioServer);
+    const sms = createSmsService({ provider: 'log', isProd: false, log: silentLogger });
+    const pricingSvc = createPricingService({ prismaClient: testPrisma, log: silentLogger });
+    const notifSvc = createNotificationService({
+      prismaClient: testPrisma,
+      sms,
+      log: silentLogger,
+    });
+
+    const authorizeProcessor = createAuthorizeSessionProcessor({
+      prismaClient: testPrisma,
+      router: mockRouter,
+      notifications: notifSvc,
+      realtime,
+      log: silentLogger,
+    });
+
+    const inlineQueues = {
+      async enqueueAuthorizeSession({ transactionId }) {
+        setImmediate(() => {
+          authorizeProcessor({ data: { transactionId } }).catch(() => {});
+        });
+      },
+      async enqueueProvisionSession() {},
+    };
+
+    const sessionSvc = createSessionService({
+      prismaClient: testPrisma,
+      router: mockRouter,
+      queues: inlineQueues,
+      realtime,
+      sms,
+      notifications: notifSvc,
+      pricing: pricingSvc,
+      log: silentLogger,
+    });
+
+    // Daraja STK Push stubbed ONLY inside this automated E2E harness
+    const billingSvc = createBillingService({
+      prismaClient: testPrisma,
+      mpesa: {
+        parseStkCallback,
+        async initiateStkPush() {
+          return {
+            merchantRequestId: `mr_e2e_${runId}`,
+            checkoutRequestId: stubCheckoutId,
+            responseCode: '0',
+            responseDescription: 'Success. Request accepted for processing',
+            customerMessage: 'Enter your M-Pesa PIN on your phone.',
+          };
+        },
+      },
+      queues: inlineQueues,
+      realtime,
+      pricing: pricingSvc,
+      log: silentLogger,
+    });
+
+    const dashboardSvc = createDashboardService({
+      prismaClient: testPrisma,
+      router: mockRouter,
+      sessions: sessionSvc,
+      queues: inlineQueues,
+      realtime,
+      cacheGet: null,
+      cacheSet: null,
+      invalidateCache: async () => {},
+      log: silentLogger,
+    });
+
+    const adminSvc = createAdminService({
+      prismaClient: testPrisma,
+      billing: billingSvc,
+      sessions: sessionSvc,
+      router: mockRouter,
+      queues: inlineQueues,
+      log: silentLogger,
+    });
+
+    const app = createApp({
+      prismaClient: testPrisma,
+      billingService: billingSvc,
+      sessionService: sessionSvc,
+      pricingService: pricingSvc,
+      dashboardService: dashboardSvc,
+      adminService: adminSvc,
+      notificationService: notifSvc,
+      mpesaConfig: { callbackSecret, callbackAllowedIps: [] },
+    });
+
+    server = http.createServer(app);
+    ioServer = initSocketServer(server, {
+      corsOrigins: '*',
+      prismaClient: testPrisma,
+      log: silentLogger,
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    console.log(`[e2e] Test server listening on ${baseUrl} (DB: wifi_billing_test)`);
+
+    const executablePath = findChromeExecutable();
+    browser = await chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+    });
+
+    // =========================================================================
+    // FLOW 1: Customer Captive Portal -> STK Push -> Callback -> Connected -> Reload
+    // =========================================================================
+    const portalContext = await browser.newContext();
+    const portalPage = await portalContext.newPage();
+    const portalErrors = [];
+    portalPage.on('console', (msg) => {
+      if (msg.type() === 'error') portalErrors.push(msg.text());
+    });
+    portalPage.on('pageerror', (err) => portalErrors.push(err.message));
+
+    await portalPage.goto(`${baseUrl}/portal?mac=${encodeURIComponent(e2eMac)}&ip=10.5.50.77`, {
+      waitUntil: 'networkidle',
+    });
+
+    // Wait for packages to render and verify speed chips are hidden by default
+    await portalPage.waitForSelector('.pkg-card');
+    const pkgText = await portalPage.locator('#packages-grid').innerText();
+    assert.ok(pkgText.includes('KES '), 'Expected package cards with KES prices');
+    assert.ok(!/Mbps/i.test(pkgText), 'Expected speed (Mbps) to be hidden on portal by default');
+
+    // Fill phone, accept one-device terms, submit M-Pesa checkout
+    await portalPage.fill('#phone-input', e2ePhone);
+    await portalPage.check('#terms-checkbox');
+    await portalPage.click('#pay-submit-btn');
+
+    // Waiting screen appears ("Check your phone")
+    await portalPage.waitForSelector('#payment-status-card:not([hidden])');
+    const waitTitle = await portalPage.locator('#status-title').innerText();
+    assert.match(waitTitle, /Check your phone/i);
+
+    // Fetch created PENDING transaction from test DB to match exact amount
+    const pendingTx = await testPrisma.transaction.findUnique({
+      where: { checkoutRequestId: stubCheckoutId },
+    });
+    assert.ok(pendingTx, 'Expected PENDING transaction in test DB');
+    createdTxId = pendingTx.id;
+
+    // Post realistic Daraja success callback (Daraja stubbed in test ONLY)
+    const cbRes = await fetch(`${baseUrl}/api/mpesa/callback/${callbackSecret}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        Body: {
+          stkCallback: {
+            MerchantRequestID: pendingTx.merchantRequestId,
+            CheckoutRequestID: stubCheckoutId,
+            ResultCode: 0,
+            ResultDesc: 'The service request is processed successfully.',
+            CallbackMetadata: {
+              Item: [
+                { Name: 'Amount', Value: pendingTx.amountKes },
+                { Name: 'MpesaReceiptNumber', Value: e2eReceipt },
+                { Name: 'TransactionDate', Value: 20261223133000 },
+                { Name: 'PhoneNumber', Value: Number(e2ePhone) },
+              ],
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(cbRes.status, 200);
+
+    // Watch live UI automatically advance to active session card ("Welcome back")
+    await portalPage.waitForSelector('#active-session-card:not([hidden])', { timeout: 10000 });
+    const activeHeading = await portalPage.locator('#active-session-card').innerText();
+    assert.match(activeHeading, /Welcome back/i);
+
+    // Reload portal -> returning customer auto-detected immediately without payment screen
+    await portalPage.reload({ waitUntil: 'networkidle' });
+    await portalPage.waitForSelector('#active-session-card:not([hidden])', { timeout: 10000 });
+    assert.equal(portalErrors.length, 0, `Portal console/page errors: ${portalErrors.join('; ')}`);
+    await portalContext.close();
+    console.log('[e2e] PASS: Portal flow (checkout -> callback -> live connected -> reload auto-detect, 0 console errors)');
+
+    // =========================================================================
+    // FLOW 2: Admin Login -> Overview -> Transactions -> Sessions Revoke -> Tether & Notifications
+    // =========================================================================
+    const adminContext = await browser.newContext();
+    const adminPage = await adminContext.newPage();
+    const adminErrors = [];
+    adminPage.on('console', (msg) => {
+      if (msg.type() === 'error') adminErrors.push(msg.text());
+    });
+    adminPage.on('pageerror', (err) => adminErrors.push(err.message));
+
+    // Unauthenticated visit to /admin triggers expected 401 on /auth/me and redirects to /admin/login
+    await adminPage.goto(`${baseUrl}/admin`, { waitUntil: 'networkidle' });
+    await adminPage.waitForURL(/\/admin\/login/);
+    // Reset console errors after the intentional unauthenticated 401 probe; all authenticated flows must have 0 errors
+    adminErrors.length = 0;
+
+    // Sign in with test OWNER credentials
+    await adminPage.fill('#login-email', e2eEmail);
+    await adminPage.fill('#login-password', e2ePassword);
+    await adminPage.click('button[type="submit"]');
+
+    // Overview loads with live data
+    await adminPage.waitForSelector('h1:has-text("Overview")', { timeout: 10000 });
+
+    // Transactions page shows the portal payment & receipt
+    await adminPage.click('a[href="/admin/transactions"]');
+    await adminPage.waitForSelector('h1:has-text("Transactions")');
+    await adminPage.waitForSelector(`text=${e2eReceipt}`, { timeout: 10000 });
+
+    // Sessions page -> revoke the active session with confirmation
+    await adminPage.click('a[href="/admin/sessions"]');
+    await adminPage.waitForSelector('h1:has-text("Sessions")');
+    const sessionRow = adminPage.locator('tr', { hasText: e2eMac });
+    await sessionRow.waitFor({ timeout: 10000 });
+    await sessionRow.getByRole('button', { name: /Revoke/i }).click();
+
+    // Confirm modal dialog
+    const dialog = adminPage.locator('[role="dialog"]');
+    await dialog.waitFor({ timeout: 5000 });
+    const reasonInput = dialog.locator('input, textarea').first();
+    if (await reasonInput.isVisible()) {
+      await reasonInput.fill('E2E verification revoke');
+    }
+    await dialog.getByRole('button', { name: /Confirm Revoke|Revoke Session|Revoke/i }).last().click();
+
+    // Verify REVOKED status in UI & PostgreSQL & mock router
+    await adminPage.waitForFunction(
+      (mac) => {
+        const rows = Array.from(document.querySelectorAll('tr'));
+        const row = rows.find((r) => r.textContent && r.textContent.includes(mac));
+        return Boolean(row && /REVOKED/i.test(row.textContent || ''));
+      },
+      e2eMac,
+      { timeout: 10000 },
+    );
+
+    const revokedDbSession = await testPrisma.session.findUnique({
+      where: { transactionId: createdTxId },
+    });
+    assert.equal(revokedDbSession.status, 'REVOKED');
+    assert.equal(mockRouter._inspect().active.size, 0);
+
+    // Verify Tether & Notifications admin pages load cleanly with zero console errors
+    await adminPage.click('a[href="/admin/tether"]');
+    await adminPage.waitForSelector('h1:has-text("Tether & Reviews")');
+    await adminPage.click('a[href="/admin/notifications"]');
+    await adminPage.waitForSelector('h1:has-text("SMS Notifications")');
+
+    assert.equal(adminErrors.length, 0, `Admin console/page errors: ${adminErrors.join('; ')}`);
+    await adminContext.close();
+    console.log('[e2e] PASS: Admin flow (login -> overview -> transactions -> revoke session -> tether & notifications, 0 console errors)');
+  } finally {
+    if (browser) await browser.close();
+    if (ioServer) await new Promise((resolve) => ioServer.close(resolve));
+    if (server) await new Promise((resolve) => server.close(resolve));
+
+    // Clean up ONLY the rows created by this E2E run inside wifi_billing_test
+    if (createdTxId) {
+      await testPrisma.smsNotification.deleteMany({ where: { transactionId: createdTxId } });
+      await testPrisma.session.deleteMany({ where: { transactionId: createdTxId } });
+      await testPrisma.paymentCallback.deleteMany({ where: { transactionId: createdTxId } });
+      await testPrisma.transaction.deleteMany({ where: { id: createdTxId } });
+    }
+    await testPrisma.customer.deleteMany({ where: { phone: e2ePhone } }).catch(() => {});
+    if (e2eAdmin?.id) {
+      await testPrisma.adminAuditLog.deleteMany({ where: { adminId: e2eAdmin.id } });
+      await testPrisma.adminUser.deleteMany({ where: { id: e2eAdmin.id } });
+    }
+    await testPrisma.$disconnect();
+  }
+}
+
+runE2E()
+  .then(() => {
+    console.log('[e2e] ALL PLAYWRIGHT E2E FLOWS PASSED');
+    process.exit(0);
+  })
+  .catch((error) => {
+    console.error('[e2e] FAILED:', error);
+    process.exit(1);
+  });

@@ -283,9 +283,12 @@ npm run mpesa:check
 | `npm run build` | Build production UI assets (`admin:build`) |
 | `npm start` | Start API server |
 | `npm run mpesa:check` | Secret-free Daraja config, OAuth token, and ngrok callback reachability diagnostics |
-| `npm test` | Run Vitest test suites (`tests/*.vitest.test.js`) |
+| `npm test` | Run backend Vitest API & hardening suites (`tests/*.vitest.test.js`) |
 | `npm run test:node` | Run Node built-in suites (`tests/phase*.test.js`) |
-| `npm run test:all` | Run both Vitest and Node test suites |
+| `npm run test:admin` | Run Admin React component tests (`admin/src/__tests__/`) |
+| `npm run test:e2e` | Run Playwright headless Chrome E2E flows against isolated `wifi_billing_test` DB |
+| `npm run test:all` | Run backend Vitest, Node, and Admin component test suites |
+| `npm run db:backup` | Run verified nightly PostgreSQL custom-format dump (`scripts/backup-db.ps1`) |
 | `npm run simulate:payment` | Dev-only CLI M-Pesa callback simulator (refuses in production) |
 
 ---
@@ -445,6 +448,41 @@ The system uses a pluggable SMS provider interface (`src/services/sms.js` suppor
 | `SMS_DEFAULT_LANGUAGE` | `EN` | Default SMS template language (`EN` \| `SW`; also switchable in Admin UI) |
 | `EXPIRY_REMINDER_INTERVAL_MS` | `60000` | Cadence (ms) of the repeatable `expiry-reminder` BullMQ worker |
 | `EXPIRY_REMINDER_MINUTES` | `10` | Default lead time (minutes before expiry) for pre-expiry reminder SMS |
+
+---
+
+## Security Hardening, Quality & Nightly Backups (Stage G)
+
+### Security Posture & Dependency Audit
+See the complete hardening checklist and read-only `npm audit` report (root + `admin/`, without running `npm audit fix --force`) in [`docs/security-and-dependency-audit.md`](docs/security-and-dependency-audit.md). Key controls enforced:
+- Strict Helmet CSP (`script-src 'self'`, `script-src-attr 'none'`, `style-src 'self'` + exact SHA-256 hash for Radix Dialog's `react-remove-scroll`, zero `'unsafe-inline'` or `'unsafe-eval'`).
+- Double-submit CSRF cookie (`wifi_admin_csrf` + `X-CSRF-Token`), `httpOnly`/`SameSite=Lax`/`Secure` admin cookies, server-enforced `OWNER`/`STAFF` RBAC, and `CORS_ORIGIN=*` blocked in production.
+- Tiered rate limits on every public write endpoint (including M-Pesa callback flood protection via `CALLBACK_RATE_LIMIT_*`), strict Zod validation, zero stack traces or DB DSNs sent to clients, and comprehensive Pino redaction (`authorization`, `cookie`, `set-cookie`, `x-csrf-token`, `apiKey`, `password`, `routerPassword`, `passkey`, `consumerSecret`, `jwtSecret`, `encryptionKey`, `otpCode`).
+
+### Automated Test Layers
+```powershell
+npm test             # Backend API, database & security hardening tests (Vitest)
+npm run test:node    # Node built-in Phase 1-5 integration suites
+npm run test:admin   # Admin React component tests (Vitest + Testing Library + jsdom)
+npm run test:e2e     # Playwright headless Chrome E2E (portal + admin login-to-revoke) on isolated wifi_billing_test DB
+```
+
+### Nightly PostgreSQL Backups & Verified Restore Procedure
+Backups are stored locally in `backups/` (gitignored) as compressed PostgreSQL custom archives (`.dump`) with companion `.sha256` checksums and automatic archive TOC verification (`pg_restore --list`):
+
+```powershell
+# 1. Create a verified backup dump (default retention: 14 days)
+.\scripts\backup-db.ps1
+
+# 2. Safe restore drill into an isolated verification database (NEVER touches live wifi_billing)
+.\scripts\restore-db.ps1 -BackupFile .\backups\wifi_billing_<timestamp>.dump
+
+# 3. Disaster recovery overwrite of live database (requires -AllowLiveOverwrite + typing "RESTORE LIVE")
+.\scripts\restore-db.ps1 -BackupFile .\backups\wifi_billing_<timestamp>.dump -TargetDatabase wifi_billing -AllowLiveOverwrite
+```
+
+- **Windows Task Scheduler (nightly 02:30):** Schedule `powershell.exe` with arguments `-NoProfile -ExecutionPolicy Bypass -File "C:\path\to\billing system\scripts\backup-db.ps1"`.
+- **Ubuntu/Linux cron (nightly 02:30):** Use [`scripts/backup-db.sh`](scripts/backup-db.sh): `30 2 * * * /opt/wifi-billing/scripts/backup-db.sh >> /var/log/wifi-billing-backup.log 2>&1`.
 
 ---
 

@@ -55,6 +55,8 @@ const envSchema = z
     RECOVERY_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(10),
     DEVICE_SWITCH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(900_000),
     DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(5),
+    CALLBACK_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    CALLBACK_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(120),
 
     // Single-device binding & SMS-verified switch-device policy (R1 / R2)
     DEVICE_SWITCH_MAX_PER_SESSION: z.coerce.number().int().min(0).max(10).default(1),
@@ -195,6 +197,13 @@ const envSchema = z
           message: 'MPESA_CALLBACK_BASE_URL is required in production',
         });
       }
+      if (env.CORS_ORIGIN.trim() === '*') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGIN'],
+          message: 'CORS_ORIGIN cannot be "*" in production when credentials are enabled',
+        });
+      }
     }
 
     // Fail fast if real MikroTik driver is enabled without connection credentials.
@@ -302,6 +311,8 @@ export function loadConfig(rawEnv = process.env) {
       recoveryMaxRequests: env.RECOVERY_RATE_LIMIT_MAX_REQUESTS,
       deviceSwitchWindowMs: env.DEVICE_SWITCH_RATE_LIMIT_WINDOW_MS,
       deviceSwitchMaxRequests: env.DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS,
+      callbackWindowMs: env.CALLBACK_RATE_LIMIT_WINDOW_MS,
+      callbackMaxRequests: env.CALLBACK_RATE_LIMIT_MAX_REQUESTS,
     }),
     deviceSwitch: Object.freeze({
       maxPerSession: env.DEVICE_SWITCH_MAX_PER_SESSION,

@@ -46,6 +46,7 @@ export function renderPortalHtml({
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${brandName} — WiFi Portal</title>
+  <link rel="icon" href="${logoPath}" type="image/svg+xml">
   <link rel="stylesheet" href="/portal/portal.css">
 </head>
 <body>

@@ -21,7 +21,10 @@
     "db:studio": "prisma studio",
     "test": "vitest run",
     "test:node": "node --test tests/phase*.test.js",
-    "test:all": "vitest run && node --test tests/phase*.test.js",
+    "test:admin": "npm --prefix admin test",
+    "test:e2e": "node tests/e2e/portal-and-admin.e2e.mjs",
+    "test:all": "vitest run && node --test tests/phase*.test.js && npm --prefix admin test",
+    "db:backup": "powershell -ExecutionPolicy Bypass -File scripts/backup-db.ps1",
     "mpesa:check": "node scripts/check-mpesa.js",
     "simulate:payment": "node scripts/simulate-payment.js"
   },
@@ -48,6 +51,7 @@
   },
   "devDependencies": {
     "pino-pretty": "^13.0.0",
+    "playwright-core": "^1.66.1",
     "prisma": "^6.6.0",
     "socket.io-client": "^4.8.1",
     "vitest": "^3.1.2"
