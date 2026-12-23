@@ -348,7 +348,7 @@ The production admin dashboard lives in `admin/` (React 18, TypeScript, Vite wit
 
 ### Pages & Roles
 - **Monitor (OWNER & STAFF)**: **Overview** (`/admin`, date-range & router filter, KPI deltas, inline SVG charts, peak hours heatmap, funnel, live Online Now & Needs Attention panels), **Online Now** (`/admin/online`, Disconnect with required reason), **Needs Attention** (`/admin/attention`, paid-not-connected queue highlighted `> 2 min` with idempotent "Connect now" & notes, offline routers, stuck pending), **Tether & Reviews** (`/admin/tether`, hotspot-sharing events & sessions flagged for admin review with Resume / Clear Flag / Revoke), **Users** (`/admin/users`, search phone/MAC/receipt, status filters, detail drawer).
-- **Operations (OWNER & STAFF)**: **Transactions** (`/admin/transactions`, pagination, search/filters, raw callback forensics drawer, Reconcile, CSV export), **Sessions** (`/admin/sessions`, re-provision, audited Revoke), **Packages** (`/admin/packages`, CRUD + activate/deactivate, no hard deletes), **Pricing & Portal** (`/admin/pricing`, OWNER write / STAFF read-only), **Vouchers** (`/admin/vouchers`, hashed batches with one-time plain code print/CSV, cancel unused), **Routers** (`/admin/routers`, AES-256-GCM encrypted credentials at rest, Test Connection).
+- **Operations (OWNER & STAFF)**: **Transactions** (`/admin/transactions`, pagination, search/filters, raw callback forensics drawer, Reconcile, CSV export), **Sessions** (`/admin/sessions`, re-provision, audited Revoke), **Packages** (`/admin/packages`, CRUD + activate/deactivate, no hard deletes), **Pricing & Portal** (`/admin/pricing`, OWNER write / STAFF read-only), **Vouchers** (`/admin/vouchers`, hashed batches with one-time plain code print/CSV, cancel unused), **Routers** (`/admin/routers`, AES-256-GCM encrypted credentials at rest, Test Connection), **Notifications** (`/admin/notifications`, OWNER switches / STAFF read-only, EN/SW template previews, test SMS, delivery log).
 - **Insights & Admin**: **Reports** (`/admin/reports`, revenue by day/package/router + CSV), **Account & Security** (`/admin/security`), plus **OWNER-only** **Audit Log** (`/admin/audit`), **Staff Management** (`/admin/staff`), and **System Posture** (`/admin/system`).
 
 ### Live Presence & Background Job (`router-sync`)
@@ -419,6 +419,32 @@ See the complete step-by-step RouterOS setup and VirtualBox CHR / real-router la
 | `TETHER_STRIKES_BEFORE_REVIEW` | `5` | Strikes before flagging session for admin review (no auto-revoke) |
 | `TETHER_COUNT_SUSPENDED_TIME` | `true` | `true`: expiry clock continues while suspended; `false`: extend expiry on restore |
 | `TETHER_NOTIFY_SMS` | `false` | Send optional tether alert via SMS provider interface (non-blocking) |
+
+---
+
+## SMS Notifications (Stage F)
+
+The system uses a pluggable SMS provider interface (`src/services/sms.js` supporting `africastalking`, `webhook`, and local `log`) orchestrated by `src/services/notification.service.js`:
+
+- **4 Notification Categories** (all independently switchable under **Admin → Notifications** at `/admin/notifications`, plus a master SMS switch):
+  1. **M-Pesa Payment Receipts (`RECEIPT`)**: Sent once per paid transaction after router authorization activates the session (idempotent; SMS failures never block or delay router provisioning).
+  2. **Pre-Expiry Reminders (`EXPIRY_REMINDER`)**: Repeatable `expiry-reminder` BullMQ worker (`src/jobs/workers/expiry-reminder.worker.js`, runs every `EXPIRY_REMINDER_INTERVAL_MS`, default 60s) sends a reminder `expiryReminderMinutes` (default `10`) minutes before expiry, stamped atomically via `sessions.expiry_reminder_sent_at` so duplicates never occur.
+  3. **Device-Switch One-Time Codes (`DEVICE_SWITCH_OTP`)**: 6-digit OTPs sent during device switching; plaintext OTP codes are redacted (`******`) before storing the delivery audit row.
+  4. **Hotspot Sharing Warnings (`TETHER_WARNING`)**: Sent when `tether-monitor` warns, suspends, or blocks a device (non-blocking).
+- **Bilingual Templates (English & Swahili)**: `src/lib/smsTemplates.js` provides concise `EN` and `SW` templates for every category, switchable in **Admin → Notifications** (`OWNER` write, `STAFF` read-only).
+- **Stored Delivery Ledger**: Every attempt is persisted in `sms_notifications` (`SENT`, `FAILED`, or `SKIPPED`, including provider message ID, status code/text, cost, and error message) and searchable via `/admin/notifications`.
+- **Admin Endpoints**: `GET /api/admin/notifications/settings`, `PUT /api/admin/notifications/settings` (`OWNER` only), `GET /api/admin/notifications/logs`, and `POST /api/admin/notifications/test` (`OWNER`/`STAFF`).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SMS_PROVIDER` | `log` | `log` (dev sink), `africastalking` (Africa's Talking REST API), or `webhook` |
+| `AFRICASTALKING_USERNAME` | *(empty)* | Required when `SMS_PROVIDER=africastalking` (`sandbox` for testing) |
+| `AFRICASTALKING_API_KEY` | *(empty)* | Required when `SMS_PROVIDER=africastalking` (never logged or returned to clients) |
+| `AFRICASTALKING_SANDBOX` | `false` | Use Africa's Talking sandbox endpoint when `true` |
+| `SMS_SENDER_ID` | *(empty)* | Optional registered alphanumeric sender ID / shortcode |
+| `SMS_DEFAULT_LANGUAGE` | `EN` | Default SMS template language (`EN` \| `SW`; also switchable in Admin UI) |
+| `EXPIRY_REMINDER_INTERVAL_MS` | `60000` | Cadence (ms) of the repeatable `expiry-reminder` BullMQ worker |
+| `EXPIRY_REMINDER_MINUTES` | `10` | Default lead time (minutes before expiry) for pre-expiry reminder SMS |
 
 ---
 

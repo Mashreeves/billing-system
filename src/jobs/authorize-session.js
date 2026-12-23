@@ -4,6 +4,7 @@ import { NotFoundError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { logRedisErrorThrottled } from '../lib/redis.js';
+import { notificationService } from '../services/notification.service.js';
 import { routerManager, routerService } from '../services/router.js';
 import { realtimeEvents } from '../sockets/index.js';
 import { buildBullConnectionOptions, QUEUE_NAMES } from './queues.js';
@@ -27,10 +28,13 @@ export function createAuthorizeSessionProcessor({
   prismaClient = prisma,
   router = routerService,
   manager = null,
+  notifications = null,
   realtime = realtimeEvents,
   log = logger,
 } = {}) {
   const effectiveManager = manager || (router === routerService ? routerManager : null);
+  const resolvedNotifications =
+    notifications || (prismaClient === prisma ? notificationService : null);
 
   async function resolveRouter(routerId) {
     if (routerId && effectiveManager?.getRouterById) {
@@ -190,6 +194,18 @@ export function createAuthorizeSessionProcessor({
       },
       'Authorized WiFi hotspot session',
     );
+
+    // Best-effort payment receipt SMS: strictly non-blocking so SMS errors never affect provisioning.
+    if (resolvedNotifications?.sendPaymentReceipt) {
+      await resolvedNotifications
+        .sendPaymentReceipt({ transaction, session: activeSession })
+        .catch((err) => {
+          log.warn(
+            { err: err.message, transactionId: transaction.id, sessionId: activeSession.id },
+            'Payment receipt SMS failed after provisioning (non-blocking)',
+          );
+        });
+    }
 
     return {
       authorized: true,

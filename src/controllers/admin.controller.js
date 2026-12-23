@@ -8,6 +8,7 @@ import {
 } from '../middleware/auth.js';
 import { adminService as defaultAdminService } from '../services/admin.service.js';
 import { dashboardService as defaultDashboardService } from '../services/dashboard.service.js';
+import { notificationService as defaultNotificationService } from '../services/notification.service.js';
 import { pricingService as defaultPricingService } from '../services/pricing.service.js';
 
 function cleanRequestIp(req) {
@@ -21,6 +22,7 @@ export function createAdminController(
     authConfig,
     pricingService = defaultPricingService,
     dashboardService = defaultDashboardService,
+    notificationService = defaultNotificationService,
   } = {},
 ) {
   const login = asyncHandler(async (req, res) => {
@@ -357,6 +359,34 @@ export function createAdminController(
     res.status(200).json({ data: result });
   });
 
+  const getNotificationSettings = asyncHandler(async (_req, res) => {
+    const overview = await notificationService.getAdminSettingsOverview();
+    res.status(200).json({ data: overview });
+  });
+
+  const updateNotificationSettings = asyncHandler(async (req, res) => {
+    const updated = await notificationService.updateSettings(req.body, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: updated });
+  });
+
+  const listNotificationLogs = asyncHandler(async (req, res) => {
+    const result = await notificationService.listNotifications(req.query);
+    res.status(200).json({ data: result.items, meta: result.pagination });
+  });
+
+  const sendTestSms = asyncHandler(async (req, res) => {
+    const result = await notificationService.sendTestSms({
+      phone: req.body.phone,
+      language: req.body.language,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
   return {
     login,
     logout,
@@ -405,5 +435,9 @@ export function createAdminController(
     listFlaggedSessions,
     clearSessionReviewFlag,
     resumeTetherSession,
+    getNotificationSettings,
+    updateNotificationSettings,
+    listNotificationLogs,
+    sendTestSms,
   };
 }

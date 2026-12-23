@@ -665,3 +665,75 @@ export interface FlaggedSessionRow {
   package?: { id: string; code: string; name: string } | null;
   router?: { id: string; name: string } | null;
 }
+
+export type SmsCategory =
+  | 'RECEIPT'
+  | 'EXPIRY_REMINDER'
+  | 'DEVICE_SWITCH_OTP'
+  | 'TETHER_WARNING'
+  | 'TEST';
+
+export type SmsDeliveryStatus = 'SENT' | 'FAILED' | 'SKIPPED';
+
+export type NotificationLanguage = 'EN' | 'SW';
+
+export interface NotificationSettings {
+  id: string;
+  smsEnabled: boolean;
+  defaultLanguage: NotificationLanguage;
+  receiptsEnabled: boolean;
+  expiryRemindersEnabled: boolean;
+  expiryReminderMinutes: number;
+  otpEnabled: boolean;
+  tetherWarningsEnabled: boolean;
+  updatedByAdminId: string | null;
+  updatedAt: string | null;
+}
+
+export interface SmsProviderDiagnostics {
+  provider: 'log' | 'africastalking' | 'webhook' | string;
+  configured: boolean;
+  sandbox: boolean;
+  senderId: string | null;
+  missing: string[];
+}
+
+export interface SmsTemplatePreview {
+  category: SmsCategory;
+  label: string;
+  en: string;
+  sw: string;
+}
+
+export interface NotificationSettingsOverview {
+  settings: NotificationSettings;
+  provider: SmsProviderDiagnostics;
+  stats: {
+    sent24h: number;
+    failed24h: number;
+    skipped24h: number;
+    total: number;
+  };
+  templates: SmsTemplatePreview[];
+}
+
+export interface SmsNotificationLogRow {
+  id: string;
+  category: SmsCategory;
+  language: NotificationLanguage;
+  phone: string;
+  message: string;
+  provider: string;
+  status: SmsDeliveryStatus;
+  providerMessageId: string | null;
+  providerStatusCode: number | null;
+  providerStatusText: string | null;
+  cost: string | null;
+  errorMessage: string | null;
+  transactionId: string | null;
+  sessionId: string | null;
+  sentAt: string | null;
+  createdAt: string;
+  transaction?: { id: string; mpesaReceiptNumber: string | null; amountKes: number } | null;
+  session?: { id: string; macAddress: string; status: string } | null;
+}

@@ -3,12 +3,14 @@ import { logger } from '../lib/logger.js';
 import { startAuthorizeSessionWorker } from './authorize-session.js';
 import {
   closeQueues,
+  ensureExpiryReminderSchedule,
   ensureReconcilePendingSchedule,
   ensureReconcileSchedule,
   ensureRouterSyncSchedule,
   ensureTetherMonitorSchedule,
 } from './queues.js';
 import { startReconcilePendingWorker } from './reconcile-pending.js';
+import { startExpiryReminderWorker } from './workers/expiry-reminder.worker.js';
 import { startProvisionWorker } from './workers/provision.worker.js';
 import { startReconcileWorker } from './workers/reconcile.worker.js';
 import { startRouterSyncWorker } from './workers/router-sync.worker.js';
@@ -28,6 +30,7 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
   const reconcileSessionsWorker = startReconcileWorker({ sessions: sessionService, log });
   const routerSyncWorker = startRouterSyncWorker({ log });
   const tetherMonitorWorker = startTetherMonitorWorker({ log });
+  const expiryReminderWorker = startExpiryReminderWorker({ log });
 
   activeWorkers.push(
     authorizeSessionWorker,
@@ -36,6 +39,7 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
     reconcileSessionsWorker,
     routerSyncWorker,
     tetherMonitorWorker,
+    expiryReminderWorker,
   );
 
   // Register repeatable schedulers without crashing boot if Redis is still starting.
@@ -50,6 +54,9 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
   });
   ensureTetherMonitorSchedule().catch((error) => {
     log.warn({ err: error }, 'Failed to register periodic tether-monitor schedule');
+  });
+  ensureExpiryReminderSchedule().catch((error) => {
+    log.warn({ err: error }, 'Failed to register periodic expiry-reminder schedule');
   });
 
   log.info({ workerCount: activeWorkers.length }, 'BullMQ background workers started');

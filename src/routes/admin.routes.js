@@ -23,6 +23,7 @@ import {
   disconnectOnlineBodySchema,
   listOnlineQuerySchema,
   listFlaggedSessionsQuerySchema,
+  listNotificationLogsQuerySchema,
   listSessionsQuerySchema,
   listTetherEventsQuerySchema,
   listTransactionsQuerySchema,
@@ -36,8 +37,10 @@ import {
   reportsQuerySchema,
   resetStaffPasswordBodySchema,
   revokeSessionBodySchema,
+  sendTestSmsBodySchema,
   statsSummaryQuerySchema,
   tetherSessionActionBodySchema,
+  updateNotificationSettingsBodySchema,
   updatePackageBodySchema,
   updatePricingBodySchema,
   updateRouterBodySchema,
@@ -49,6 +52,7 @@ export function createAdminRouter({
   adminService,
   pricingService,
   dashboardService,
+  notificationService,
   prismaClient,
   authConfig,
 } = {}) {
@@ -57,6 +61,7 @@ export function createAdminRouter({
     authConfig,
     pricingService,
     dashboardService,
+    notificationService,
   });
   const authenticate = createAuthenticateAdmin({ prismaClient, authConfig });
   const requireStaffWrite = requireRole(...STAFF_WRITE_ROLES);
@@ -265,6 +270,27 @@ export function createAdminRouter({
     requireStaffWrite,
     validate({ params: uuidIdParamsSchema, body: tetherSessionActionBodySchema }),
     controller.resumeTetherSession,
+  );
+
+  // SMS Notifications settings (STAFF read-only; OWNER write), delivery logs & test SMS
+  router.get('/notifications/settings', controller.getNotificationSettings);
+  router.put(
+    '/notifications/settings',
+    requireOwner,
+    validate({ body: updateNotificationSettingsBodySchema }),
+    controller.updateNotificationSettings,
+  );
+  router.get(
+    '/notifications/logs',
+    validate({ query: listNotificationLogsQuerySchema }),
+    controller.listNotificationLogs,
+  );
+  router.post(
+    '/notifications/test',
+    requireStaffWrite,
+    authRateLimiter,
+    validate({ body: sendTestSmsBodySchema }),
+    controller.sendTestSms,
   );
 
   // Router diagnostics, router registry & legacy revenue KPIs

@@ -4,6 +4,7 @@ import { logger } from '../../lib/logger.js';
 import { normalizeMacAddress } from '../../lib/normalizers.js';
 import { prisma } from '../../lib/prisma.js';
 import { invalidateDashboardCache, logRedisErrorThrottled } from '../../lib/redis.js';
+import { notificationService } from '../../services/notification.service.js';
 import { routerManager, routerService } from '../../services/router.js';
 import { smsService } from '../../services/sms.js';
 import { realtimeEvents } from '../../sockets/index.js';
@@ -37,6 +38,7 @@ export function createTetherMonitorProcessor({
   router = routerService,
   manager = null,
   sms = smsService,
+  notifications = null,
   realtime = realtimeEvents,
   invalidateCache = invalidateDashboardCache,
   tetherConfig = config.tether,
@@ -45,6 +47,8 @@ export function createTetherMonitorProcessor({
   log = logger,
 } = {}) {
   const effectiveManager = manager || (router === routerService ? routerManager : null);
+  const resolvedNotifications =
+    notifications || (sms === smsService && prismaClient === prisma ? notificationService : null);
 
   async function resolveTargets() {
     if (effectiveManager?.listActiveRouterTargets) {
@@ -67,8 +71,24 @@ export function createTetherMonitorProcessor({
     return router;
   }
 
-  async function maybeSendTetherSms({ phone, action, cooldownSeconds, sessionId }) {
-    if (!tetherConfig.notifySms || !phone || !sms?.sendSms) return;
+  async function maybeSendTetherSms({ session, phone, action, cooldownSeconds, sessionId }) {
+    if (!phone) return;
+    if (resolvedNotifications?.sendTetherWarning) {
+      await resolvedNotifications
+        .sendTetherWarning({
+          session: session || { id: sessionId },
+          phone,
+          action,
+          cooldownSeconds,
+          forceWhenEnvEnabled: Boolean(tetherConfig.notifySms),
+        })
+        .catch((error) => {
+          log.warn({ err: error.message, sessionId }, 'Optional tether SMS alert failed (non-blocking)');
+        });
+      return;
+    }
+
+    if (!tetherConfig.notifySms || !sms?.sendSms) return;
     const text =
       action === 'BLOCKED'
         ? `${portalBrandName}: ${TETHER_CUSTOMER_MESSAGE} Your pass is paused pending review.`
@@ -427,6 +447,7 @@ export function createTetherMonitorProcessor({
             });
           }
           await maybeSendTetherSms({
+            session,
             phone: customerPhone,
             action: 'WARNED',
             cooldownSeconds,
@@ -542,6 +563,7 @@ export function createTetherMonitorProcessor({
           }
 
           await maybeSendTetherSms({
+            session,
             phone: customerPhone,
             action: primaryAction,
             cooldownSeconds,

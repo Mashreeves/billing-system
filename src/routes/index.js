@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { createDashboardService, dashboardService as defaultDashboardService } from '../services/dashboard.service.js';
+import { createNotificationService, notificationService as defaultNotificationService } from '../services/notification.service.js';
 import { createPackagesService } from '../services/packages.service.js';
 import { createPricingService, pricingService as defaultPricingService } from '../services/pricing.service.js';
 import { createAdminRouter } from './admin.routes.js';
@@ -31,6 +32,12 @@ export function createRouter(deps = {}) {
           realtime: deps.realtimeEvents,
         })
       : defaultDashboardService);
+
+  const resolvedNotificationService =
+    deps.notificationService ||
+    (deps.prismaClient
+      ? createNotificationService({ prismaClient: deps.prismaClient })
+      : defaultNotificationService);
 
   router.use('/health', createHealthRouter(deps.healthChecks));
   router.use(
@@ -82,6 +89,7 @@ export function createRouter(deps = {}) {
       adminService: deps.adminService,
       pricingService: resolvedPricingService,
       dashboardService: resolvedDashboardService,
+      notificationService: resolvedNotificationService,
       prismaClient: deps.prismaClient,
       authConfig: deps.authConfig,
     }),

@@ -482,3 +482,58 @@ export const tetherSessionActionBodySchema = z
     note: z.string().trim().max(300, 'Note must be at most 300 characters').optional(),
   })
   .strict();
+
+const requiredKenyanPhone = z
+  .string({ required_error: 'phone is required' })
+  .trim()
+  .transform((value, ctx) => {
+    const normalized = normalizeKenyanPhone(value);
+    if (!normalized) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter a valid Kenyan phone number (07XX, 01XX, or 2547XX/2541XX)',
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
+export const updateNotificationSettingsBodySchema = z
+  .object({
+    smsEnabled: z.boolean().optional(),
+    defaultLanguage: z.enum(['EN', 'SW']).optional(),
+    receiptsEnabled: z.boolean().optional(),
+    expiryRemindersEnabled: z.boolean().optional(),
+    expiryReminderMinutes: z.coerce
+      .number()
+      .int()
+      .min(1, 'Reminder lead time must be at least 1 minute')
+      .max(60, 'Reminder lead time must be at most 60 minutes')
+      .optional(),
+    otpEnabled: z.boolean().optional(),
+    tetherWarningsEnabled: z.boolean().optional(),
+  })
+  .strict()
+  .refine((data) => Object.keys(data).length > 0, {
+    message: 'Provide at least one notification setting to update',
+  });
+
+export const listNotificationLogsQuerySchema = z
+  .object({
+    category: z
+      .enum(['RECEIPT', 'EXPIRY_REMINDER', 'DEVICE_SWITCH_OTP', 'TETHER_WARNING', 'TEST'])
+      .optional(),
+    status: z.enum(['SENT', 'FAILED', 'SKIPPED']).optional(),
+    language: z.enum(['EN', 'SW']).optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
+export const sendTestSmsBodySchema = z
+  .object({
+    phone: requiredKenyanPhone,
+    language: z.enum(['EN', 'SW']).optional(),
+  })
+  .strict();

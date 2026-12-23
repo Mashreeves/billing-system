@@ -9,6 +9,7 @@ export const QUEUE_NAMES = Object.freeze({
   RECONCILE_SESSIONS: 'reconcile-sessions',
   ROUTER_SYNC: 'router-sync',
   TETHER_MONITOR: 'tether-monitor',
+  EXPIRY_REMINDER: 'expiry-reminder',
 });
 
 /**
@@ -39,6 +40,7 @@ let provisionSessionQueue = null;
 let reconcileSessionsQueue = null;
 let routerSyncQueue = null;
 let tetherMonitorQueue = null;
+let expiryReminderQueue = null;
 
 export function getAuthorizeSessionQueue() {
   if (!authorizeSessionQueue) {
@@ -144,6 +146,19 @@ export function getTetherMonitorQueue() {
     });
   }
   return tetherMonitorQueue;
+}
+
+export function getExpiryReminderQueue() {
+  if (!expiryReminderQueue) {
+    expiryReminderQueue = new Queue(QUEUE_NAMES.EXPIRY_REMINDER, {
+      connection: buildBullConnectionOptions(),
+      defaultJobOptions: {
+        removeOnComplete: { count: 100 },
+        removeOnFail: { count: 200 },
+      },
+    });
+  }
+  return expiryReminderQueue;
 }
 
 /**
@@ -263,6 +278,20 @@ export async function ensureTetherMonitorSchedule(
   );
 }
 
+export async function ensureExpiryReminderSchedule(
+  intervalMs = config.sms.expiryReminderIntervalMs,
+) {
+  const queue = getExpiryReminderQueue();
+  return queue.upsertJobScheduler(
+    'expiry-reminder-periodic',
+    { every: intervalMs },
+    {
+      name: 'expiry-reminder',
+      data: {},
+    },
+  );
+}
+
 export async function closeQueues() {
   const closers = [];
   for (const q of [
@@ -273,6 +302,7 @@ export async function closeQueues() {
     reconcileSessionsQueue,
     routerSyncQueue,
     tetherMonitorQueue,
+    expiryReminderQueue,
   ]) {
     if (q) closers.push(q.close());
   }
@@ -283,6 +313,7 @@ export async function closeQueues() {
   reconcileSessionsQueue = null;
   routerSyncQueue = null;
   tetherMonitorQueue = null;
+  expiryReminderQueue = null;
   await Promise.allSettled(closers);
 }
 
@@ -294,5 +325,6 @@ export const jobQueues = {
   ensureReconcileSchedule,
   ensureRouterSyncSchedule,
   ensureTetherMonitorSchedule,
+  ensureExpiryReminderSchedule,
   closeQueues,
 };

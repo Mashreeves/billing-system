@@ -51,6 +51,25 @@ enum TetherAction {
   FLAG_CLEARED
 }
 
+enum SmsCategory {
+  RECEIPT
+  EXPIRY_REMINDER
+  DEVICE_SWITCH_OTP
+  TETHER_WARNING
+  TEST
+}
+
+enum SmsDeliveryStatus {
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum NotificationLanguage {
+  EN
+  SW
+}
+
 model Package {
   id                String      @id @default(uuid())
   code              String      @unique // Human-friendly slug, e.g. "1HR", "1DAY", "1WK"
@@ -117,11 +136,12 @@ model Transaction {
   updatedAt                DateTime          @updatedAt @map("updated_at")
 
   // Restrict deletes so historical financial records can never be orphaned or cascade-wiped.
-  customer  Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  package   Package           @relation(fields: [packageId], references: [id], onDelete: Restrict)
-  router    Router?           @relation(fields: [routerId], references: [id], onDelete: SetNull)
-  session   Session?
-  callbacks PaymentCallback[]
+  customer         Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  package          Package           @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  router           Router?           @relation(fields: [routerId], references: [id], onDelete: SetNull)
+  session          Session?
+  callbacks        PaymentCallback[]
+  smsNotifications SmsNotification[]
 
   @@index([status, createdAt])
   @@index([customerId])
@@ -186,6 +206,7 @@ model Session {
   flaggedForReview     Boolean   @default(false) @map("flagged_for_review")
   flaggedReason        String?   @map("flagged_reason")
   flaggedAt            DateTime? @map("flagged_at")
+  expiryReminderSentAt DateTime? @map("expiry_reminder_sent_at")
   createdAt            DateTime  @default(now()) @map("created_at")
   updatedAt            DateTime  @updatedAt @map("updated_at")
 
@@ -197,9 +218,11 @@ model Session {
   deviceSwitchOtps DeviceSwitchOtp[]
   deviceSwitches   DeviceSwitchAudit[]
   tetherEvents     TetherEvent[]
+  smsNotifications SmsNotification[]
 
   @@index([macAddress, status])
   @@index([status, expiresAt])
+  @@index([status, expiryReminderSentAt, expiresAt])
   @@index([status, isOnline, lastSeenAt])
   @@index([flaggedForReview, status])
   @@index([isSuspendedForTether, tetherSuspendedUntil])
@@ -408,4 +431,52 @@ model Router {
 
   @@index([isActive])
   @@map("routers")
+}
+
+// Singleton operator switches for SMS notifications (receipts, reminders, OTPs, tether warnings).
+model NotificationSettings {
+  id                     String               @id @default("default")
+  smsEnabled             Boolean              @default(true) @map("sms_enabled")
+  defaultLanguage        NotificationLanguage @default(EN) @map("default_language")
+  receiptsEnabled        Boolean              @default(true) @map("receipts_enabled")
+  expiryRemindersEnabled Boolean              @default(true) @map("expiry_reminders_enabled")
+  expiryReminderMinutes  Int                  @default(10) @map("expiry_reminder_minutes")
+  otpEnabled             Boolean              @default(true) @map("otp_enabled")
+  tetherWarningsEnabled  Boolean              @default(false) @map("tether_warnings_enabled")
+  updatedByAdminId       String?              @map("updated_by_admin_id")
+  createdAt              DateTime             @default(now()) @map("created_at")
+  updatedAt              DateTime             @updatedAt @map("updated_at")
+
+  @@map("notification_settings")
+}
+
+// Delivery audit ledger for every SMS notification (OTP codes are always redacted before storage).
+model SmsNotification {
+  id                 String               @id @default(uuid())
+  category           SmsCategory
+  language           NotificationLanguage @default(EN)
+  phone              String
+  message            String
+  provider           String
+  status             SmsDeliveryStatus
+  providerMessageId  String?              @map("provider_message_id")
+  providerStatusCode Int?                 @map("provider_status_code")
+  providerStatusText String?              @map("provider_status_text")
+  cost               String?
+  errorMessage       String?              @map("error_message")
+  transactionId      String?              @map("transaction_id")
+  sessionId          String?              @map("session_id")
+  sentAt             DateTime?            @map("sent_at")
+  createdAt          DateTime             @default(now()) @map("created_at")
+
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  session     Session?     @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+
+  @@index([category, createdAt])
+  @@index([status, createdAt])
+  @@index([phone, createdAt])
+  @@index([sessionId, category])
+  @@index([transactionId, category])
+  @@index([createdAt])
+  @@map("sms_notifications")
 }

@@ -12,6 +12,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Package,
   Radio,
@@ -90,6 +91,10 @@ function SidebarNav({
       <NavLink to="/routers" className={linkClass} onClick={onNavigate}>
         <RouterIcon size={17} aria-hidden="true" />
         <span>Routers</span>
+      </NavLink>
+      <NavLink to="/notifications" className={linkClass} onClick={onNavigate}>
+        <MessageSquare size={17} aria-hidden="true" />
+        <span>Notifications</span>
       </NavLink>
 
       <div className="nav-group-label">Insights &amp; Admin</div>

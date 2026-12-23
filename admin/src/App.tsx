@@ -43,6 +43,9 @@ const VouchersPage = lazy(() =>
 const RoutersPage = lazy(() =>
   import('./pages/RoutersPage').then((m) => ({ default: m.RoutersPage })),
 );
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })),
+);
 const ReportsPage = lazy(() =>
   import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
 );
@@ -139,6 +142,7 @@ function AuthRoutesWithToast() {
                 <Route path="pricing" element={<PricingPage />} />
                 <Route path="vouchers" element={<VouchersPage />} />
                 <Route path="routers" element={<RoutersPage />} />
+                <Route path="notifications" element={<NotificationsPage />} />
                 <Route path="reports" element={<ReportsPage />} />
                 <Route path="security" element={<SecurityPage />} />
                 <Route

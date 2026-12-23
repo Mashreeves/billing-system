@@ -16,6 +16,7 @@ import {
   createPricingService,
   pricingService as defaultPricingService,
 } from './pricing.service.js';
+import { notificationService as defaultNotificationService } from './notification.service.js';
 import { routerManager, routerService } from './router.js';
 import { maskMacAddress, maskPhoneNumber, smsService } from './sms.js';
 
@@ -81,6 +82,7 @@ export function createSessionService({
   queues = jobQueues,
   realtime = realtimeEvents,
   sms = smsService,
+  notifications = null,
   pricing = null,
   switchConfig = config.deviceSwitch,
   portalConfig = config.portal,
@@ -88,6 +90,8 @@ export function createSessionService({
   log = logger,
 } = {}) {
   const effectiveManager = manager || (router === routerService ? routerManager : null);
+  const resolvedNotifications =
+    notifications || (sms === smsService && prismaClient === prisma ? defaultNotificationService : null);
 
   async function resolveSessionRouter(routerId) {
     if (routerId && effectiveManager?.getRouterById) {
@@ -912,18 +916,30 @@ export function createSessionService({
 
     const brand = portalConfig?.brandName || config.portal.brandName || 'WiFi Hotspot';
     const ttlMinutes = Math.max(1, Math.round(ttlSeconds / 60));
-    const smsText = `Your ${brand} device-switch code is ${otpCode}. Valid for ${ttlMinutes} min. Do not share this code.`;
 
-    await sms.sendSms({
-      to: ownerPhone,
-      message: smsText,
-      category: 'device_switch_otp',
-      metadata: {
+    if (resolvedNotifications?.sendDeviceSwitchOtp) {
+      await resolvedNotifications.sendDeviceSwitchOtp({
         sessionId: session.id,
+        transactionId: session.transactionId,
         challengeId,
+        phone: ownerPhone,
+        otpCode,
+        ttlMinutes,
         ipAddress,
-      },
-    });
+      });
+    } else {
+      const smsText = `Your ${brand} device-switch code is ${otpCode}. Valid for ${ttlMinutes} min. Do not share this code.`;
+      await sms.sendSms({
+        to: ownerPhone,
+        message: smsText,
+        category: 'device_switch_otp',
+        metadata: {
+          sessionId: session.id,
+          challengeId,
+          ipAddress,
+        },
+      });
+    }
 
     log.info(
       {

@@ -74,6 +74,9 @@ const envSchema = z
     SMS_WEBHOOK_URL: optionalUrlString,
     SMS_WEBHOOK_TOKEN: optionalNonEmptyString,
     SMS_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+    SMS_DEFAULT_LANGUAGE: z.enum(['EN', 'SW']).default('EN'),
+    EXPIRY_REMINDER_INTERVAL_MS: z.coerce.number().int().min(10_000).max(600_000).default(60_000),
+    EXPIRY_REMINDER_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
 
     // Captive portal operator branding (configurable per deployment, never hard-coded)
     PORTAL_BRAND_NAME: z.string().trim().min(1).max(80).default('WiFi Hotspot'),
@@ -315,6 +318,9 @@ export function loadConfig(rawEnv = process.env) {
       webhookUrl: env.SMS_WEBHOOK_URL ?? '',
       webhookToken: env.SMS_WEBHOOK_TOKEN ?? '',
       httpTimeoutMs: env.SMS_HTTP_TIMEOUT_MS,
+      defaultLanguage: env.SMS_DEFAULT_LANGUAGE,
+      expiryReminderIntervalMs: env.EXPIRY_REMINDER_INTERVAL_MS,
+      expiryReminderMinutes: env.EXPIRY_REMINDER_MINUTES,
     }),
     portal: Object.freeze({
       brandName: env.PORTAL_BRAND_NAME,
