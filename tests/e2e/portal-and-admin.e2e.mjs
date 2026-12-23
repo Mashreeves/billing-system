@@ -344,10 +344,8 @@ async function runE2E() {
     await portalPage.click('#terms-ok-btn');
     await portalPage.waitForSelector('#terms-modal', { state: 'hidden' });
 
-    // Language switcher toggles Swahili and back to English
-    await portalPage.click('#lang-sw');
-    assert.match(await portalPage.locator('#plans-heading').innerText(), /Chagua kifurushi/i);
-    await portalPage.click('#lang-en');
+    // English-only portal (no Swahili switcher)
+    assert.equal(await portalPage.locator('#lang-sw').count(), 0, 'Expected no Swahili switcher on /portal');
     assert.match(await portalPage.locator('#plans-heading').innerText(), /Choose a plan/i);
 
     // Fill phone -> sticky pay button enables immediately with no checkbox -> submit M-Pesa checkout

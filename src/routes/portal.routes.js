@@ -215,8 +215,7 @@ export function createPortalApiRouter({
           accentColor: portalConfig.accentColor,
           supportPhone: portalConfig.supportPhone,
           termsVersion: portalConfig.termsVersion || config.portal.termsVersion,
-          termsTextEn: portalConfig.termsTextEn || config.portal.termsTextEn,
-          termsTextSw: portalConfig.termsTextSw || config.portal.termsTextSw,
+          termsText: portalConfig.termsText || config.portal.termsText,
           stkTimeoutMs: mpesaConfig.stkPendingTimeoutMs,
           vouchersEnabled: true,
           showSpeedOnPortal: publicPricing.showSpeedOnPortal,
@@ -367,15 +366,12 @@ export function createPortalPageRouter({
       );
       const rawTx = typeof req.query.tx === 'string' ? req.query.tx.trim() : '';
       const validTx = UUID_RE.test(rawTx) ? rawTx : '';
-      const rawLang = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : '';
-      const lang = rawLang === 'sw' ? 'sw' : 'en';
 
       const html = renderPortalHtml({
         branding: {
           ...config.portal,
           ...portalConfig,
         },
-        lang,
         stkTimeoutMs: mpesaConfig.stkPendingTimeoutMs,
         redirect: {
           mac: normalizedMac || '',
