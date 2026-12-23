@@ -1,0 +1,79 @@
+# =============================================================================
+# WiFi Billing System - Production Docker Compose (behind host Nginx TLS)
+# Run from project root:
+#   docker compose -f deploy/docker-compose.prod.yml up -d --build
+#   docker compose -f deploy/docker-compose.prod.yml exec app npx prisma migrate deploy
+# =============================================================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wifi-billing-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-billing}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a strong POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-wifi_billing}
+    # Bind strictly to localhost so PostgreSQL is never exposed to the public internet
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-billing} -d ${POSTGRES_DB:-wifi_billing}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: wifi-billing-redis
+    restart: unless-stopped
+    # BullMQ requires Redis >= 6.2 with noeviction + AOF persistence
+    command:
+      [
+        "redis-server",
+        "--appendonly", "yes",
+        "--maxmemory-policy", "noeviction",
+        "--requirepass", "${REDIS_PASSWORD:?Set a strong REDIS_PASSWORD in .env}"
+      ]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: wifi-billing-app
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-billing}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wifi_billing}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+    # Bind strictly to localhost; host Nginx terminates HTTPS and proxies here
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "7"
+
+volumes:
+  postgres_data:
+  redis_data:

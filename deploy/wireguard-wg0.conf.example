@@ -1,0 +1,19 @@
+# =============================================================================
+# Ubuntu VPS WireGuard Server Config (/etc/wireguard/wg0.conf)
+# chmod 600 /etc/wireguard/wg0.conf && systemctl enable --now wg-quick@wg0
+# =============================================================================
+# Connects the Ubuntu VPS (10.10.0.1) privately to each MikroTik site router
+# (10.10.0.2, 10.10.0.3, ...) so RouterOS API-SSL (8729) is NEVER exposed on WAN.
+
+[Interface]
+Address = 10.10.0.1/24
+ListenPort = 51820
+PrivateKey = REPLACE_WITH_VPS_WG_PRIVATE_KEY
+
+# Peer 1: Site 1 MikroTik Router (generate keys on RouterOS v7: /interface/wireguard/add)
+[Peer]
+# Site 1 - Main Hotspot MikroTik
+PublicKey = REPLACE_WITH_MIKROTIK_SITE1_PUBLIC_KEY
+PresharedKey = REPLACE_WITH_OPTIONAL_PRESHARED_KEY
+AllowedIPs = 10.10.0.2/32
+PersistentKeepalive = 25

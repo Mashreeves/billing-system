@@ -1,0 +1,17 @@
+node_modules
+admin/node_modules
+admin/dist
+.env
+.env.*
+backups
+tools
+logs
+*.log
+.git
+.gitignore
+coverage
+playwright-report
+test-results
+tests
+docs
+.dev-pids.json

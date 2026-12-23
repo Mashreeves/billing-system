@@ -1,0 +1,11 @@
+# Copy to /etc/logrotate.d/wifi-billing
+/var/log/wifi-billing/*.log {
+    daily
+    rotate 14
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0640 wifibilling wifibilling
+}

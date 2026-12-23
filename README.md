@@ -289,6 +289,8 @@ npm run mpesa:check
 | `npm run test:e2e` | Run Playwright headless Chrome E2E flows against isolated `wifi_billing_test` DB |
 | `npm run test:all` | Run backend Vitest, Node, and Admin component test suites |
 | `npm run db:backup` | Run verified nightly PostgreSQL custom-format dump (`scripts/backup-db.ps1`) |
+| `npm run prod:check` | Secret-free production pre-flight checklist against `.env` & `admin/dist/` |
+| `npm run secrets:generate` | Generate fresh random hex secrets for production rotation |
 | `npm run simulate:payment` | Dev-only CLI M-Pesa callback simulator (refuses in production) |
 
 ---
@@ -483,6 +485,21 @@ Backups are stored locally in `backups/` (gitignored) as compressed PostgreSQL c
 
 - **Windows Task Scheduler (nightly 02:30):** Schedule `powershell.exe` with arguments `-NoProfile -ExecutionPolicy Bypass -File "C:\path\to\billing system\scripts\backup-db.ps1"`.
 - **Ubuntu/Linux cron (nightly 02:30):** Use [`scripts/backup-db.sh`](scripts/backup-db.sh): `30 2 * * * /opt/wifi-billing/scripts/backup-db.sh >> /var/log/wifi-billing-backup.log 2>&1`.
+
+---
+
+## Production Deployment & Go-Live (Stage H)
+
+See the complete Ubuntu 22.04 / 24.04 VPS deployment and go-live guide in [`docs/production-deployment-and-golive.md`](docs/production-deployment-and-golive.md), backed by ready-to-use templates in [`deploy/`](deploy/):
+
+- **Ubuntu VPS Stack**: Node.js 20+ LTS, PostgreSQL 16, Redis 7 (`>= 6.2` with `appendonly yes` & `maxmemory-policy noeviction`), UFW firewall, WireGuard VPN (`deploy/wireguard-wg0.conf.example`) to MikroTik routers over `api-ssl` (`8729`), Nginx + Let's Encrypt HTTPS (`deploy/nginx-wifi-billing.conf`), PM2 (`deploy/ecosystem.config.cjs`) or Docker (`deploy/Dockerfile` + `deploy/docker-compose.prod.yml`), log rotation (`deploy/logrotate-wifi-billing`), and cron health/disk alerts (`deploy/healthcheck-alert.sh`).
+- **Build, Rotate Secrets & Pre-Flight Check**:
+  ```powershell
+  npm run build             # Builds admin/dist/ served by Express at /admin
+  npm run secrets:generate  # Prints fresh JWT_SECRET, MPESA_CALLBACK_SECRET, ENCRYPTION_KEY, SESSION_SECRET
+  npm run prod:check        # Secret-free production environment & build readiness check
+  ```
+- **Go-Live & Daily Reconciliation**: Step-by-step checklist covering Daraja production Go-Live approval, first low-value live M-Pesa payment verification, and daily revenue reconciliation comparing `/admin/reports` CSV against the Safaricom M-Pesa Organization Portal statement.
 
 ---
 
