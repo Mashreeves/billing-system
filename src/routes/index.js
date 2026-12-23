@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createDashboardService, dashboardService as defaultDashboardService } from '../services/dashboard.service.js';
 import { createPackagesService } from '../services/packages.service.js';
 import { createPricingService, pricingService as defaultPricingService } from '../services/pricing.service.js';
 import { createAdminRouter } from './admin.routes.js';
@@ -19,6 +20,17 @@ export function createRouter(deps = {}) {
     (deps.prismaClient
       ? createPackagesService({ prismaClient: deps.prismaClient, pricing: resolvedPricingService })
       : undefined);
+  const resolvedDashboardService =
+    deps.dashboardService ||
+    (deps.prismaClient
+      ? createDashboardService({
+          prismaClient: deps.prismaClient,
+          sessions: deps.sessionService,
+          router: deps.routerService,
+          queues: deps.jobQueues,
+          realtime: deps.realtimeEvents,
+        })
+      : defaultDashboardService);
 
   router.use('/health', createHealthRouter(deps.healthChecks));
   router.use(
@@ -69,6 +81,7 @@ export function createRouter(deps = {}) {
     createAdminRouter({
       adminService: deps.adminService,
       pricingService: resolvedPricingService,
+      dashboardService: resolvedDashboardService,
       prismaClient: deps.prismaClient,
       authConfig: deps.authConfig,
     }),

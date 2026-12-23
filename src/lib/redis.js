@@ -83,4 +83,63 @@ export async function disconnectRedis() {
   }
 }
 
+const DASHBOARD_CACHE_KEY_PREFIX = 'admin:dashboard:';
+const PRESENCE_SNAPSHOT_KEY = 'presence:sessions';
+
+/**
+ * Best-effort JSON cache read used for short-lived (5-10s) dashboard aggregates.
+ * Never throws or blocks if Redis is disconnected (e.g. in unit tests).
+ */
+export async function cacheGetJson(key) {
+  if (redis.status !== 'ready') return null;
+  try {
+    const raw = await redis.get(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function cacheSetJson(key, value, ttlSeconds = 8) {
+  if (redis.status !== 'ready' || !ttlSeconds || ttlSeconds <= 0) return false;
+  try {
+    await redis.set(key, JSON.stringify(value), 'EX', Math.max(1, Math.round(ttlSeconds)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function invalidateDashboardCache() {
+  if (redis.status !== 'ready') return 0;
+  try {
+    let cursor = '0';
+    let deleted = 0;
+    do {
+      const [nextCursor, keys] = await redis.scan(
+        cursor,
+        'MATCH',
+        `${DASHBOARD_CACHE_KEY_PREFIX}*`,
+        'COUNT',
+        100,
+      );
+      cursor = nextCursor;
+      if (Array.isArray(keys) && keys.length > 0) {
+        deleted += await redis.del(...keys);
+      }
+    } while (cursor !== '0');
+    return deleted;
+  } catch {
+    return 0;
+  }
+}
+
+export async function setSessionPresenceSnapshot(snapshot, ttlSeconds = 180) {
+  return cacheSetJson(PRESENCE_SNAPSHOT_KEY, snapshot, ttlSeconds);
+}
+
+export async function getSessionPresenceSnapshot() {
+  return cacheGetJson(PRESENCE_SNAPSHOT_KEY);
+}
+
 export default redis;

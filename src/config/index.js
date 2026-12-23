@@ -125,8 +125,12 @@ const envSchema = z
     MIKROTIK_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(10),
     MIKROTIK_HOTSPOT_SERVER: z.string().trim().min(1).default('all'),
     RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(120_000),
+    ROUTER_SYNC_INTERVAL_MS: z.coerce.number().int().min(5000).max(300_000).default(30_000),
+    DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(60).default(8),
+    ONLINE_PRESENCE_WINDOW_SECONDS: z.coerce.number().int().min(15).max(600).default(90),
 
-    // Admin JWT auth & httpOnly cookie session
+    // Admin JWT auth, encryption & httpOnly cookie session
+    ENCRYPTION_KEY: optionalNonEmptyString,
     JWT_SECRET: optionalJwtSecret,
     JWT_EXPIRES_IN: z.string().trim().min(1).default('8h'),
     ADMIN_SESSION_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
@@ -316,6 +320,14 @@ export function loadConfig(rawEnv = process.env) {
       timeoutSeconds: env.MIKROTIK_TIMEOUT_SECONDS,
       hotspotServer: env.MIKROTIK_HOTSPOT_SERVER,
       reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
+      syncIntervalMs: env.ROUTER_SYNC_INTERVAL_MS,
+    }),
+    dashboard: Object.freeze({
+      cacheTtlSeconds: env.DASHBOARD_CACHE_TTL_SECONDS,
+      onlinePresenceWindowSeconds: env.ONLINE_PRESENCE_WINDOW_SECONDS,
+    }),
+    security: Object.freeze({
+      encryptionKey: env.ENCRYPTION_KEY ?? '',
     }),
     auth: Object.freeze({
       jwtSecret: env.JWT_SECRET ?? '',

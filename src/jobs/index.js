@@ -1,10 +1,16 @@
 import { config } from '../config/index.js';
 import { logger } from '../lib/logger.js';
 import { startAuthorizeSessionWorker } from './authorize-session.js';
-import { closeQueues, ensureReconcilePendingSchedule, ensureReconcileSchedule } from './queues.js';
+import {
+  closeQueues,
+  ensureReconcilePendingSchedule,
+  ensureReconcileSchedule,
+  ensureRouterSyncSchedule,
+} from './queues.js';
 import { startReconcilePendingWorker } from './reconcile-pending.js';
 import { startProvisionWorker } from './workers/provision.worker.js';
 import { startReconcileWorker } from './workers/reconcile.worker.js';
+import { startRouterSyncWorker } from './workers/router-sync.worker.js';
 
 const activeWorkers = [];
 
@@ -18,12 +24,14 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
   const reconcilePendingWorker = startReconcilePendingWorker({ billing: billingService, log });
   const provisionWorker = startProvisionWorker({ sessions: sessionService, log });
   const reconcileSessionsWorker = startReconcileWorker({ sessions: sessionService, log });
+  const routerSyncWorker = startRouterSyncWorker({ log });
 
   activeWorkers.push(
     authorizeSessionWorker,
     reconcilePendingWorker,
     provisionWorker,
     reconcileSessionsWorker,
+    routerSyncWorker,
   );
 
   // Register repeatable schedulers without crashing boot if Redis is still starting.
@@ -32,6 +40,9 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
   });
   ensureReconcileSchedule().catch((error) => {
     log.warn({ err: error }, 'Failed to register periodic session reconciliation schedule');
+  });
+  ensureRouterSyncSchedule().catch((error) => {
+    log.warn({ err: error }, 'Failed to register periodic router presence sync schedule');
   });
 
   log.info({ workerCount: activeWorkers.length }, 'BullMQ background workers started');

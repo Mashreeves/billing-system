@@ -145,6 +145,7 @@ export function createAuthorizeSessionProcessor({
         startsAt,
         expiresAt,
         provisionError: null,
+        ...(routerResult.loggedInImmediately ? { isOnline: true, lastSeenAt: startsAt } : {}),
       },
     });
 

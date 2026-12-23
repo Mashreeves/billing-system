@@ -7,6 +7,7 @@ export const QUEUE_NAMES = Object.freeze({
   STK_QUERY: 'stk-query',
   PROVISION_SESSION: 'provision-session',
   RECONCILE_SESSIONS: 'reconcile-sessions',
+  ROUTER_SYNC: 'router-sync',
 });
 
 /**
@@ -35,6 +36,7 @@ let reconcilePendingQueue = null;
 let stkQueryQueue = null;
 let provisionSessionQueue = null;
 let reconcileSessionsQueue = null;
+let routerSyncQueue = null;
 
 export function getAuthorizeSessionQueue() {
   if (!authorizeSessionQueue) {
@@ -114,6 +116,19 @@ export function getReconcileSessionsQueue() {
     });
   }
   return reconcileSessionsQueue;
+}
+
+export function getRouterSyncQueue() {
+  if (!routerSyncQueue) {
+    routerSyncQueue = new Queue(QUEUE_NAMES.ROUTER_SYNC, {
+      connection: buildBullConnectionOptions(),
+      defaultJobOptions: {
+        removeOnComplete: { count: 100 },
+        removeOnFail: { count: 200 },
+      },
+    });
+  }
+  return routerSyncQueue;
 }
 
 /**
@@ -207,6 +222,18 @@ export async function ensureReconcileSchedule(intervalMs = config.router.reconci
   );
 }
 
+export async function ensureRouterSyncSchedule(intervalMs = config.router.syncIntervalMs) {
+  const queue = getRouterSyncQueue();
+  return queue.upsertJobScheduler(
+    'router-sync-periodic',
+    { every: intervalMs },
+    {
+      name: 'router-sync',
+      data: {},
+    },
+  );
+}
+
 export async function closeQueues() {
   const closers = [];
   for (const q of [
@@ -215,6 +242,7 @@ export async function closeQueues() {
     stkQueryQueue,
     provisionSessionQueue,
     reconcileSessionsQueue,
+    routerSyncQueue,
   ]) {
     if (q) closers.push(q.close());
   }
@@ -223,6 +251,7 @@ export async function closeQueues() {
   stkQueryQueue = null;
   provisionSessionQueue = null;
   reconcileSessionsQueue = null;
+  routerSyncQueue = null;
   await Promise.allSettled(closers);
 }
 
@@ -232,5 +261,6 @@ export const jobQueues = {
   enqueueStkQuery,
   enqueueProvisionSession,
   ensureReconcileSchedule,
+  ensureRouterSyncSchedule,
   closeQueues,
 };

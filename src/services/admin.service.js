@@ -1,9 +1,11 @@
 import bcrypt from 'bcryptjs';
 import { config } from '../config/index.js';
+import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { ConflictError, NotFoundError, UnauthorizedError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { normalizeKenyanPhone } from '../lib/normalizers.js';
 import { prisma } from '../lib/prisma.js';
+import { invalidateDashboardCache } from '../lib/redis.js';
 import { jobQueues } from '../jobs/queues.js';
 import {
   getDefaultPasswordCandidates,
@@ -95,6 +97,8 @@ function buildTransactionsWhere({
   phone,
   macAddress,
   mpesaReceiptNumber,
+  packageId,
+  routerId,
   search,
   from,
   to,
@@ -105,6 +109,8 @@ function buildTransactionsWhere({
     ...(phone ? { phone } : {}),
     ...(macAddress ? { macAddress } : {}),
     ...(mpesaReceiptNumber ? { mpesaReceiptNumber } : {}),
+    ...(packageId ? { packageId } : {}),
+    ...(routerId ? { routerId } : {}),
     ...(createdAt ? { createdAt } : {}),
   };
 
@@ -112,6 +118,7 @@ function buildTransactionsWhere({
     const trimmed = search.trim();
     const normalizedPhone = normalizeKenyanPhone(trimmed);
     const orClauses = [
+      { id: { contains: trimmed, mode: 'insensitive' } },
       { phone: { contains: trimmed, mode: 'insensitive' } },
       { mpesaReceiptNumber: { contains: trimmed, mode: 'insensitive' } },
       { macAddress: { contains: trimmed, mode: 'insensitive' } },
@@ -156,6 +163,7 @@ export function createAdminService({
     }
 
     const usingDefaultPassword = getDefaultPasswordCandidates().includes(password);
+    const mustChangePassword = Boolean(admin.mustChangePassword) || usingDefaultPassword;
 
     const lastLoginAt = new Date();
     await prismaClient.adminUser.update({
@@ -184,7 +192,7 @@ export function createAdminService({
         effectiveRole: normalizeEffectiveRole(admin.role),
         lastLoginAt,
         usingDefaultPassword,
-        mustChangePassword: usingDefaultPassword,
+        mustChangePassword,
       },
     };
   }
@@ -198,6 +206,7 @@ export function createAdminService({
         name: true,
         role: true,
         isActive: true,
+        mustChangePassword: true,
         lastLoginAt: true,
         createdAt: true,
         passwordHash: true,
@@ -209,13 +218,14 @@ export function createAdminService({
     }
 
     const usingDefaultPassword = await isUsingDefaultPasswordHash(admin.passwordHash);
+    const mustChangePassword = Boolean(admin.mustChangePassword) || usingDefaultPassword;
     const { passwordHash: _ignoredHash, ...safeProfile } = admin;
 
     return {
       ...safeProfile,
       effectiveRole: normalizeEffectiveRole(admin.role),
       usingDefaultPassword,
-      mustChangePassword: usingDefaultPassword,
+      mustChangePassword,
     };
   }
 
@@ -240,12 +250,15 @@ export function createAdminService({
     }
 
     const newHash = await bcrypt.hash(newPassword, 12);
+    const usingDefaultPassword = getDefaultPasswordCandidates().includes(newPassword);
     await prismaClient.adminUser.update({
       where: { id: admin.id },
-      data: { passwordHash: newHash },
+      data: {
+        passwordHash: newHash,
+        mustChangePassword: usingDefaultPassword,
+      },
     });
 
-    const usingDefaultPassword = getDefaultPasswordCandidates().includes(newPassword);
     log.info({ adminId: admin.id }, 'Admin changed password');
 
     return {
@@ -255,22 +268,51 @@ export function createAdminService({
     };
   }
 
+  async function recordAudit({ admin = null, adminId = null, action, targetType, targetId = null, metadata = null, ipAddress = null }) {
+    if (!prismaClient.adminAuditLog?.create) return;
+    try {
+      await prismaClient.adminAuditLog.create({
+        data: {
+          adminId: admin?.id || adminId || null,
+          adminEmail: admin?.email || null,
+          action,
+          targetType,
+          targetId,
+          metadata,
+          ipAddress,
+        },
+      });
+    } catch (error) {
+      log.warn({ err: error.message, action }, 'Failed to write AdminAuditLog entry');
+    }
+  }
+
   async function listAllPackages() {
     return prismaClient.package.findMany({
       orderBy: [{ sortOrder: 'asc' }, { priceKes: 'asc' }],
     });
   }
 
-  async function createPackage(data, { adminId } = {}) {
+  async function createPackage(data, { adminId, admin, ipAddress } = {}) {
     const created = await prismaClient.package.create({
       data,
+    });
+
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'PACKAGE_CREATED',
+      targetType: 'PACKAGE',
+      targetId: created.id,
+      ipAddress,
+      metadata: { code: created.code, name: created.name, priceKes: created.priceKes },
     });
 
     log.info({ adminId, packageId: created.id, code: created.code }, 'Admin created package');
     return created;
   }
 
-  async function updatePackage(packageId, data, { adminId } = {}) {
+  async function updatePackage(packageId, data, { adminId, admin, ipAddress } = {}) {
     const existing = await prismaClient.package.findUnique({
       where: { id: packageId },
       select: { id: true },
@@ -285,6 +327,16 @@ export function createAdminService({
       data,
     });
 
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'PACKAGE_UPDATED',
+      targetType: 'PACKAGE',
+      targetId: updated.id,
+      ipAddress,
+      metadata: { code: updated.code, fields: Object.keys(data) },
+    });
+
     log.info({ adminId, packageId: updated.id, code: updated.code }, 'Admin updated package');
     return updated;
   }
@@ -294,6 +346,8 @@ export function createAdminService({
     phone,
     macAddress,
     mpesaReceiptNumber,
+    packageId,
+    routerId,
     search,
     from,
     to,
@@ -305,6 +359,8 @@ export function createAdminService({
       phone,
       macAddress,
       mpesaReceiptNumber,
+      packageId,
+      routerId,
       search,
       from,
       to,
@@ -491,12 +547,28 @@ export function createAdminService({
     };
   }
 
-  async function listSessions({ status, macAddress, phone, page = 1, limit = 20 } = {}) {
+  async function listSessions({ status, macAddress, phone, routerId, search, page = 1, limit = 20 } = {}) {
     const where = {
       ...(status ? { status } : {}),
       ...(macAddress ? { macAddress } : {}),
       ...(phone ? { customer: { phone } } : {}),
+      ...(routerId ? { routerId } : {}),
     };
+
+    if (search) {
+      const trimmed = search.trim();
+      const normalizedPhone = normalizeKenyanPhone(trimmed);
+      const orClauses = [
+        { macAddress: { contains: trimmed, mode: 'insensitive' } },
+        { routerUsername: { contains: trimmed, mode: 'insensitive' } },
+        { customer: { phone: { contains: trimmed, mode: 'insensitive' } } },
+        { transaction: { mpesaReceiptNumber: { contains: trimmed, mode: 'insensitive' } } },
+      ];
+      if (normalizedPhone && normalizedPhone !== trimmed) {
+        orClauses.push({ customer: { phone: { contains: normalizedPhone, mode: 'insensitive' } } });
+      }
+      where.OR = orClauses;
+    }
 
     const skip = (page - 1) * limit;
 
@@ -516,9 +588,12 @@ export function createAdminService({
           routerUserId: true,
           durationMinutes: true,
           status: true,
+          isOnline: true,
+          lastSeenAt: true,
           startsAt: true,
           expiresAt: true,
           endedAt: true,
+          revokeReason: true,
           provisionAttempts: true,
           provisionError: true,
           createdAt: true,
@@ -547,7 +622,7 @@ export function createAdminService({
     };
   }
 
-  async function retryProvisionSession(sessionId, { adminId } = {}) {
+  async function retryProvisionSession(sessionId, { adminId, admin, ipAddress } = {}) {
     const session = await prismaClient.session.findUnique({
       where: { id: sessionId },
       include: {
@@ -576,6 +651,16 @@ export function createAdminService({
       { force: true },
     );
 
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'SESSION_RETRY_PROVISION',
+      targetType: 'SESSION',
+      targetId: session.id,
+      ipAddress,
+      metadata: { transactionId: session.transactionId },
+    });
+
     log.info(
       { adminId, sessionId: session.id, transactionId: session.transactionId },
       'Admin re-enqueued session router provisioning',
@@ -588,9 +673,19 @@ export function createAdminService({
     };
   }
 
-  async function revokeSession(sessionId, { adminId } = {}) {
-    const result = await sessions.revokeSession(sessionId);
-    log.info({ adminId, sessionId, revoked: result.revoked }, 'Admin revoked hotspot session');
+  async function revokeSession(sessionId, { adminId, admin, reason = null, ipAddress } = {}) {
+    const result = await sessions.revokeSession(sessionId, { reason });
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'SESSION_REVOKED',
+      targetType: 'SESSION',
+      targetId: sessionId,
+      ipAddress,
+      metadata: { reason: reason || null, revoked: result.revoked },
+    });
+    await invalidateDashboardCache().catch(() => {});
+    log.info({ adminId, sessionId, revoked: result.revoked, reason }, 'Admin revoked hotspot session');
     return result;
   }
 
@@ -649,7 +744,7 @@ export function createAdminService({
     );
   }
 
-  async function createRouter(data, { adminId } = {}) {
+  async function createRouter(data, { adminId, admin, ipAddress } = {}) {
     const existing = await prismaClient.router.findUnique({
       where: { name: data.name },
       select: { id: true },
@@ -658,6 +753,10 @@ export function createAdminService({
       throw new ConflictError(`A router named "${data.name}" already exists`);
     }
 
+    const encryptedPassword = data.password
+      ? encryptSecret(data.password, config.security?.encryptionKey || authConfig?.jwtSecret)
+      : null;
+
     const created = await prismaClient.router.create({
       data: {
         name: data.name,
@@ -665,7 +764,7 @@ export function createAdminService({
         host: data.host,
         port: data.port,
         username: data.username || null,
-        password: data.password || null,
+        password: encryptedPassword,
         useTls: data.useTls,
         hotspotServer: data.hotspotServer,
         location: data.location || null,
@@ -674,6 +773,16 @@ export function createAdminService({
         lastLatencyMs: data.driver === 'mock' ? 0 : null,
         lastCheckedAt: data.driver === 'mock' ? new Date() : null,
       },
+    });
+
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'ROUTER_CREATED',
+      targetType: 'ROUTER',
+      targetId: created.id,
+      ipAddress,
+      metadata: { name: created.name, driver: created.driver, host: created.host },
     });
 
     log.info({ adminId, routerId: created.id, driver: created.driver }, 'Admin created router');
@@ -685,7 +794,7 @@ export function createAdminService({
     return sanitizeRouterRecord(created, liveMockStatus);
   }
 
-  async function updateRouter(routerId, data, { adminId } = {}) {
+  async function updateRouter(routerId, data, { adminId, admin, ipAddress } = {}) {
     const existing = await prismaClient.router.findUnique({
       where: { id: routerId },
     });
@@ -697,11 +806,26 @@ export function createAdminService({
     // Never overwrite a saved password with an empty string when editing other fields.
     if (updateData.password === '' || updateData.password === null) {
       delete updateData.password;
+    } else if (updateData.password !== undefined) {
+      updateData.password = encryptSecret(
+        updateData.password,
+        config.security?.encryptionKey || authConfig?.jwtSecret,
+      );
     }
 
     const updated = await prismaClient.router.update({
       where: { id: routerId },
       data: updateData,
+    });
+
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'ROUTER_UPDATED',
+      targetType: 'ROUTER',
+      targetId: updated.id,
+      ipAddress,
+      metadata: { name: updated.name, fields: Object.keys(data).filter((k) => k !== 'password') },
     });
 
     log.info({ adminId, routerId: updated.id, driver: updated.driver }, 'Admin updated router');
@@ -738,6 +862,9 @@ export function createAdminService({
       };
     } else {
       try {
+        const plainPassword = record.password
+          ? decryptSecret(record.password, config.security?.encryptionKey || authConfig?.jwtSecret)
+          : '';
         const probeFn =
           probeMikrotik ||
           (async (cfg) => {
@@ -750,7 +877,7 @@ export function createAdminService({
           host: record.host,
           port: record.port,
           user: record.username || '',
-          password: record.password || '',
+          password: plainPassword,
           tls: record.useTls,
           timeoutSeconds: 3,
           hotspotServer: record.hotspotServer || 'all',

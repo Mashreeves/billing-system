@@ -142,6 +142,8 @@ export const listTransactionsQuerySchema = z
       .regex(/^[A-Za-z0-9]+$/)
       .transform((value) => value.toUpperCase())
       .optional(),
+    packageId: z.string().uuid('packageId must be a valid UUID').optional(),
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
     search: z.string().trim().min(1).max(64).optional(),
     from: optionalIsoDate,
     to: optionalIsoDate,
@@ -203,8 +205,16 @@ export const listSessionsQuerySchema = z
     status: z.enum(['PROVISIONING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional(),
     macAddress: optionalMac,
     phone: optionalPhone,
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+    search: z.string().trim().min(1).max(64).optional(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const revokeSessionBodySchema = z
+  .object({
+    reason: z.string().trim().max(300, 'Reason must be at most 300 characters').optional(),
   })
   .strict();
 
@@ -284,5 +294,154 @@ export const priceHistoryQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(30),
+  })
+  .strict();
+
+const strongPasswordSchema = z
+  .string()
+  .min(10, 'Password must be at least 10 characters long')
+  .max(128, 'Password is too long')
+  .refine((v) => /[A-Z]/.test(v), 'Password must include at least one uppercase letter')
+  .refine((v) => /[a-z]/.test(v), 'Password must include at least one lowercase letter')
+  .refine((v) => /\d/.test(v), 'Password must include at least one number')
+  .refine((v) => /[^A-Za-z0-9]/.test(v), 'Password must include at least one special character');
+
+export const dashboardOverviewQuerySchema = z
+  .object({
+    range: z.enum(['today', '7d', '30d', 'custom']).default('7d'),
+    from: optionalIsoDate,
+    to: optionalIsoDate,
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+  })
+  .strict()
+  .refine((q) => q.range !== 'custom' || (Boolean(q.from) && Boolean(q.to)), {
+    message: 'Both from and to dates are required when range=custom',
+    path: ['from'],
+  })
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'from date must be earlier than or equal to to date',
+    path: ['from'],
+  });
+
+export const listUsersQuerySchema = z
+  .object({
+    search: z.string().trim().max(64).optional(),
+    status: z
+      .enum(['all', 'online', 'paid_offline', 'paid_not_connected', 'expired', 'never_paid'])
+      .default('all'),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const listOnlineQuerySchema = z
+  .object({
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const disconnectOnlineBodySchema = z
+  .object({
+    reason: z
+      .string({ required_error: 'reason is required' })
+      .trim()
+      .min(3, 'Enter a disconnect reason (at least 3 characters)')
+      .max(300, 'Reason must be at most 300 characters'),
+  })
+  .strict();
+
+export const needsAttentionQuerySchema = z
+  .object({
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+  })
+  .strict();
+
+export const connectNeedsAttentionBodySchema = z
+  .object({
+    note: z.string().trim().max(500, 'Note must be at most 500 characters').nullable().optional(),
+  })
+  .strict();
+
+export const listVouchersQuerySchema = z
+  .object({
+    status: z.enum(['UNUSED', 'REDEEMED', 'CANCELLED']).optional(),
+    packageId: z.string().uuid('packageId must be a valid UUID').optional(),
+    batchId: z.string().trim().max(64).optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const createVoucherBatchBodySchema = z
+  .object({
+    packageId: z.string().uuid('packageId must be a valid UUID'),
+    quantity: z.coerce.number().int().min(1, 'Quantity must be at least 1').max(500, 'Maximum 500 vouchers per batch'),
+    expiresAt: z.union([optionalIsoDate, z.null()]).optional(),
+  })
+  .strict();
+
+export const reportsQuerySchema = z
+  .object({
+    from: optionalIsoDate,
+    to: optionalIsoDate,
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'from date must be earlier than or equal to to date',
+    path: ['from'],
+  });
+
+export const reportsExportQuerySchema = z
+  .object({
+    from: optionalIsoDate,
+    to: optionalIsoDate,
+    routerId: z.string().uuid('routerId must be a valid UUID').optional(),
+    groupBy: z.enum(['day', 'package', 'router']).default('day'),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    message: 'from date must be earlier than or equal to to date',
+    path: ['from'],
+  });
+
+export const auditLogsQuerySchema = z
+  .object({
+    type: z.enum(['admin', 'device_switches']).default('admin'),
+    action: z.string().trim().max(80).optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(30),
+  })
+  .strict();
+
+export const createStaffBodySchema = z
+  .object({
+    email: z.string().trim().email('Enter a valid email address').max(120),
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
+    role: z.enum(['OWNER', 'STAFF']).default('STAFF'),
+    password: strongPasswordSchema,
+    mustChangePassword: z.boolean().default(true),
+  })
+  .strict();
+
+export const updateStaffBodySchema = z
+  .object({
+    name: z.string().trim().min(2).max(80).optional(),
+    role: z.enum(['OWNER', 'STAFF']).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .strict()
+  .refine((d) => Object.keys(d).length > 0, {
+    message: 'Provide at least one staff field to update',
+  });
+
+export const resetStaffPasswordBodySchema = z
+  .object({
+    newPassword: strongPasswordSchema,
   })
   .strict();

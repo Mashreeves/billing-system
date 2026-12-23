@@ -215,6 +215,7 @@ export function createAuthenticateAdmin({ prismaClient = prisma, authConfig = co
         name: true,
         role: true,
         isActive: true,
+        mustChangePassword: true,
         passwordHash: true,
       },
     });
@@ -223,7 +224,8 @@ export function createAuthenticateAdmin({ prismaClient = prisma, authConfig = co
       throw new UnauthorizedError('Admin account is inactive or no longer exists');
     }
 
-    const mustChangePassword = await isUsingDefaultPasswordHash(admin.passwordHash);
+    const mustChangePassword =
+      Boolean(admin.mustChangePassword) || (await isUsingDefaultPasswordHash(admin.passwordHash));
 
     req.authMethod = authMethod;
     req.sessionExpiresAt = payload.exp ? new Date(payload.exp * 1000).toISOString() : null;

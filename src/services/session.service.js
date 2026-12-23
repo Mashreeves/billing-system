@@ -232,6 +232,7 @@ export function createSessionService({
         startsAt,
         expiresAt,
         provisionError: null,
+        ...(routerResult.loggedInImmediately ? { isOnline: true, lastSeenAt: startsAt } : {}),
       },
     });
 
@@ -1303,7 +1304,7 @@ export function createSessionService({
     };
   }
 
-  async function revokeSession(sessionId) {
+  async function revokeSession(sessionId, { reason = null } = {}) {
     const session = await prismaClient.session.findUnique({
       where: { id: sessionId },
     });
@@ -1328,11 +1329,14 @@ export function createSessionService({
     });
 
     const endedAt = new Date();
+    const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 300) : null;
     await prismaClient.session.update({
       where: { id: session.id },
       data: {
         status: 'REVOKED',
+        isOnline: false,
         endedAt,
+        ...(cleanReason ? { revokeReason: cleanReason } : {}),
       },
     });
 
@@ -1349,6 +1353,7 @@ export function createSessionService({
       sessionId: session.id,
       status: 'REVOKED',
       endedAt,
+      revokeReason: cleanReason,
     };
   }
 
@@ -1397,6 +1402,7 @@ export function createSessionService({
         where: { id: session.id },
         data: {
           status: 'EXPIRED',
+          isOnline: false,
           endedAt: session.expiresAt ?? now,
         },
       });

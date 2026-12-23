@@ -7,11 +7,21 @@ import {
   setAdminAuthCookies,
 } from '../middleware/auth.js';
 import { adminService as defaultAdminService } from '../services/admin.service.js';
+import { dashboardService as defaultDashboardService } from '../services/dashboard.service.js';
 import { pricingService as defaultPricingService } from '../services/pricing.service.js';
+
+function cleanRequestIp(req) {
+  const ip = req?.ip;
+  return typeof ip === 'string' && ip.startsWith('::ffff:') ? ip.slice(7) : ip || null;
+}
 
 export function createAdminController(
   adminService = defaultAdminService,
-  { authConfig, pricingService = defaultPricingService } = {},
+  {
+    authConfig,
+    pricingService = defaultPricingService,
+    dashboardService = defaultDashboardService,
+  } = {},
 ) {
   const login = asyncHandler(async (req, res) => {
     const result = await adminService.login(req.body);
@@ -60,19 +70,136 @@ export function createAdminController(
     res.status(200).json({ data: info });
   });
 
+  const getDashboardOverview = asyncHandler(async (req, res) => {
+    const overview = await dashboardService.getOverview(req.query);
+    res.status(200).json({ data: overview });
+  });
+
+  const listUsers = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listUsers(req.query);
+    res.status(200).json({ data: result.items, meta: result.pagination });
+  });
+
+  const getUserDetail = asyncHandler(async (req, res) => {
+    const detail = await dashboardService.getUserDetail(req.params.id);
+    res.status(200).json({ data: detail });
+  });
+
+  const listOnlineNow = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listOnlineNow(req.query);
+    res.status(200).json({ data: result.items, meta: result.pagination });
+  });
+
+  const disconnectOnlineSession = asyncHandler(async (req, res) => {
+    const result = await dashboardService.disconnectOnlineSession(req.params.id, {
+      reason: req.body.reason,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
+  const getNeedsAttention = asyncHandler(async (req, res) => {
+    const result = await dashboardService.getNeedsAttention(req.query);
+    res.status(200).json({ data: result });
+  });
+
+  const connectNeedsAttention = asyncHandler(async (req, res) => {
+    const result = await dashboardService.connectPaidTransaction(req.params.id, {
+      note: req.body?.note ?? null,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
+  const listVouchers = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listVouchers(req.query);
+    res.status(200).json({ data: result.items, meta: result.pagination });
+  });
+
+  const createVoucherBatch = asyncHandler(async (req, res) => {
+    const result = await dashboardService.createVoucherBatch(req.body, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(201).json({ data: result });
+  });
+
+  const cancelVoucher = asyncHandler(async (req, res) => {
+    const result = await dashboardService.cancelVoucher(req.params.id, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
+  const getReports = asyncHandler(async (req, res) => {
+    const result = await dashboardService.getReports(req.query);
+    res.status(200).json({ data: result });
+  });
+
+  const exportReportsCsv = asyncHandler(async (req, res) => {
+    const csv = await dashboardService.exportReportsCsv(req.query);
+    const suffix = req.query.groupBy || 'day';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="wifi-billing-report-${suffix}.csv"`);
+    res.status(200).send(csv);
+  });
+
+  const listAuditLogs = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listAuditLogs(req.query);
+    res.status(200).json({ data: result.items, meta: { ...result.pagination, type: result.type } });
+  });
+
+  const listStaff = asyncHandler(async (_req, res) => {
+    const staff = await dashboardService.listStaff();
+    res.status(200).json({ data: staff, meta: { count: staff.length } });
+  });
+
+  const createStaff = asyncHandler(async (req, res) => {
+    const created = await dashboardService.createStaff(req.body, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(201).json({ data: created });
+  });
+
+  const updateStaff = asyncHandler(async (req, res) => {
+    const updated = await dashboardService.updateStaff(req.params.id, req.body, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: updated });
+  });
+
+  const resetStaffPassword = asyncHandler(async (req, res) => {
+    const result = await dashboardService.resetStaffPassword(req.params.id, req.body, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
   const listPackages = asyncHandler(async (_req, res) => {
     const packages = await adminService.listAllPackages();
     res.status(200).json({ data: packages, meta: { count: packages.length } });
   });
 
   const createPackage = asyncHandler(async (req, res) => {
-    const created = await adminService.createPackage(req.body, { adminId: req.admin.id });
+    const created = await adminService.createPackage(req.body, {
+      adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
     res.status(201).json({ data: created });
   });
 
   const updatePackage = asyncHandler(async (req, res) => {
     const updated = await adminService.updatePackage(req.params.id, req.body, {
       adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
     });
     res.status(200).json({ data: updated });
   });
@@ -109,6 +236,8 @@ export function createAdminController(
   const retryProvisionSession = asyncHandler(async (req, res) => {
     const result = await adminService.retryProvisionSession(req.params.id, {
       adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
     });
     res.status(202).json({ data: result });
   });
@@ -116,6 +245,9 @@ export function createAdminController(
   const revokeSession = asyncHandler(async (req, res) => {
     const result = await adminService.revokeSession(req.params.id, {
       adminId: req.admin.id,
+      admin: req.admin,
+      reason: req.body?.reason ?? null,
+      ipAddress: cleanRequestIp(req),
     });
     res.status(200).json({ data: result });
   });
@@ -131,13 +263,19 @@ export function createAdminController(
   });
 
   const createRouter = asyncHandler(async (req, res) => {
-    const created = await adminService.createRouter(req.body, { adminId: req.admin.id });
+    const created = await adminService.createRouter(req.body, {
+      adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
     res.status(201).json({ data: created });
   });
 
   const updateRouter = asyncHandler(async (req, res) => {
     const updated = await adminService.updateRouter(req.params.id, req.body, {
       adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
     });
     res.status(200).json({ data: updated });
   });
@@ -165,10 +303,9 @@ export function createAdminController(
   });
 
   const updatePricing = asyncHandler(async (req, res) => {
-    const ipAddress = typeof req.ip === 'string' && req.ip.startsWith('::ffff:') ? req.ip.slice(7) : req.ip;
     const updated = await pricingService.updatePricing(req.body, {
       admin: req.admin,
-      ipAddress,
+      ipAddress: cleanRequestIp(req),
     });
     res.status(200).json({ data: updated });
   });
@@ -184,6 +321,23 @@ export function createAdminController(
     getMe,
     changePassword,
     getSystemInfo,
+    getDashboardOverview,
+    listUsers,
+    getUserDetail,
+    listOnlineNow,
+    disconnectOnlineSession,
+    getNeedsAttention,
+    connectNeedsAttention,
+    listVouchers,
+    createVoucherBatch,
+    cancelVoucher,
+    getReports,
+    exportReportsCsv,
+    listAuditLogs,
+    listStaff,
+    createStaff,
+    updateStaff,
+    resetStaffPassword,
     getPricing,
     previewPricing,
     updatePricing,

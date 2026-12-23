@@ -3,19 +3,31 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
+  Activity,
+  AlertTriangle,
+  BarChart2,
   ChevronDown,
+  ClipboardList,
+  CreditCard,
   LayoutDashboard,
   LogOut,
   Menu,
   Moon,
+  Package,
+  Radio,
+  Router as RouterIcon,
   Server,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  Ticket,
+  UserCog,
+  Users,
   Wifi,
   X,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
+import { useAdminLive } from '../lib/live';
 import { useTheme } from '../lib/theme';
 import { useToast } from './ToastProvider';
 
@@ -26,45 +38,80 @@ function SidebarNav({
   isOwner: boolean;
   onNavigate?: () => void;
 }) {
+  const linkClass = ({ isActive }: { isActive: boolean }) =>
+    `nav-item${isActive ? ' active' : ''}`;
+
   return (
     <nav className="sidebar-nav" aria-label="Admin Navigation">
-      <NavLink
-        to="/"
-        end
-        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
-        onClick={onNavigate}
-      >
-        <LayoutDashboard size={18} aria-hidden="true" />
+      <div className="nav-group-label">Monitor</div>
+      <NavLink to="/" end className={linkClass} onClick={onNavigate}>
+        <LayoutDashboard size={17} aria-hidden="true" />
         <span>Overview</span>
       </NavLink>
-
-      <NavLink
-        to="/pricing"
-        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
-        onClick={onNavigate}
-      >
-        <SlidersHorizontal size={18} aria-hidden="true" />
-        <span>Pricing &amp; Portal</span>
+      <NavLink to="/online" className={linkClass} onClick={onNavigate}>
+        <Radio size={17} aria-hidden="true" />
+        <span>Online Now</span>
+      </NavLink>
+      <NavLink to="/attention" className={linkClass} onClick={onNavigate}>
+        <AlertTriangle size={17} aria-hidden="true" />
+        <span>Needs Attention</span>
+      </NavLink>
+      <NavLink to="/users" className={linkClass} onClick={onNavigate}>
+        <Users size={17} aria-hidden="true" />
+        <span>Users</span>
       </NavLink>
 
-      <NavLink
-        to="/security"
-        className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
-        onClick={onNavigate}
-      >
-        <ShieldCheck size={18} aria-hidden="true" />
+      <div className="nav-group-label">Operations</div>
+      <NavLink to="/transactions" className={linkClass} onClick={onNavigate}>
+        <CreditCard size={17} aria-hidden="true" />
+        <span>Transactions</span>
+      </NavLink>
+      <NavLink to="/sessions" className={linkClass} onClick={onNavigate}>
+        <Activity size={17} aria-hidden="true" />
+        <span>Sessions</span>
+      </NavLink>
+      <NavLink to="/packages" className={linkClass} onClick={onNavigate}>
+        <Package size={17} aria-hidden="true" />
+        <span>Packages</span>
+      </NavLink>
+      <NavLink to="/pricing" className={linkClass} onClick={onNavigate}>
+        <SlidersHorizontal size={17} aria-hidden="true" />
+        <span>Pricing &amp; Portal</span>
+      </NavLink>
+      <NavLink to="/vouchers" className={linkClass} onClick={onNavigate}>
+        <Ticket size={17} aria-hidden="true" />
+        <span>Vouchers</span>
+      </NavLink>
+      <NavLink to="/routers" className={linkClass} onClick={onNavigate}>
+        <RouterIcon size={17} aria-hidden="true" />
+        <span>Routers</span>
+      </NavLink>
+
+      <div className="nav-group-label">Insights &amp; Admin</div>
+      <NavLink to="/reports" className={linkClass} onClick={onNavigate}>
+        <BarChart2 size={17} aria-hidden="true" />
+        <span>Reports</span>
+      </NavLink>
+      <NavLink to="/security" className={linkClass} onClick={onNavigate}>
+        <ShieldCheck size={17} aria-hidden="true" />
         <span>Account &amp; Security</span>
       </NavLink>
 
       {isOwner && (
-        <NavLink
-          to="/system"
-          className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
-          onClick={onNavigate}
-        >
-          <Server size={18} aria-hidden="true" />
-          <span>System Posture</span>
-        </NavLink>
+        <>
+          <NavLink to="/audit" className={linkClass} onClick={onNavigate}>
+            <ClipboardList size={17} aria-hidden="true" />
+            <span>Audit Log</span>
+          </NavLink>
+          <NavLink to="/staff" className={linkClass} onClick={onNavigate}>
+            <UserCog size={17} aria-hidden="true" />
+            <span>Staff</span>
+          </NavLink>
+          <NavLink to="/system" className={linkClass} onClick={onNavigate}>
+            <Server size={17} aria-hidden="true" />
+            <span>System Posture</span>
+          </NavLink>
+        </>
       )}
     </nav>
   );
@@ -72,6 +119,7 @@ function SidebarNav({
 
 export function AppShell() {
   const { admin, isOwner, logout } = useAuth();
+  const { status: liveStatus } = useAdminLive();
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
   const navigate = useNavigate();
@@ -83,9 +131,15 @@ export function AppShell() {
     navigate('/login', { replace: true });
   };
 
+  const liveLabel =
+    liveStatus === 'live'
+      ? 'Live'
+      : liveStatus === 'reconnecting'
+        ? 'Reconnecting'
+        : 'Polling';
+
   return (
     <div className="shell">
-      {/* Desktop Sidebar */}
       <aside className="sidebar" aria-label="Sidebar">
         <div className="sidebar-brand">
           <div className="brand-mark" aria-hidden="true">
@@ -107,7 +161,6 @@ export function AppShell() {
         </div>
       </aside>
 
-      {/* Main Column */}
       <div className="shell-main">
         <header className="topbar">
           <div className="topbar-left">
@@ -152,6 +205,18 @@ export function AppShell() {
           </div>
 
           <div className="topbar-right">
+            <span
+              className={`live-pill live-${liveStatus}`}
+              title={
+                liveStatus === 'live'
+                  ? 'Connected via Socket.IO for live updates'
+                  : 'Automatic polling fallback active'
+              }
+            >
+              <span className="live-dot" aria-hidden="true" />
+              <span>{liveLabel}</span>
+            </span>
+
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -192,10 +257,7 @@ export function AppShell() {
                       <span>Account &amp; Password</span>
                     </DropdownMenu.Item>
                     <DropdownMenu.Separator className="dropdown-sep" />
-                    <DropdownMenu.Item
-                      className="dropdown-item danger"
-                      onSelect={handleLogout}
-                    >
+                    <DropdownMenu.Item className="dropdown-item danger" onSelect={handleLogout}>
                       <LogOut size={15} aria-hidden="true" />
                       <span>Sign Out</span>
                     </DropdownMenu.Item>

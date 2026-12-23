@@ -133,11 +133,28 @@ All admin endpoints accept either the `wifi_admin_session` `httpOnly` cookie (us
 | `POST` | `/api/admin/routers` | `OWNER`, `STAFF` | Add a router configuration |
 | `PATCH` | `/api/admin/routers/:id` | `OWNER`, `STAFF` | Update a router configuration |
 | `POST` | `/api/admin/routers/:id/test` | `OWNER`, `STAFF` | Live connectivity test for a configured router |
-| `GET` | `/api/admin/stats/summary` | Any active admin | Revenue (`today`, `thisWeek`, `last7Days`, `revenue`), transaction conversion, active sessions, and `routers` online/offline counts |
+| `GET` | `/api/admin/stats/summary` | Any active admin | Legacy revenue (`today`, `thisWeek`, `last7Days`, `revenue`), transaction conversion, active sessions, and `routers` online/offline counts |
+| `GET` | `/api/admin/dashboard/overview` | Any active admin | Live Stage C KPIs with period-over-period deltas (`range=today\|7d\|30d\|custom`, `from`, `to`, `routerId`), inline SVG chart datasets (revenue series, package sales, 7×24 peak hours heatmap, new vs returning, payment funnel), top packages/customers, live Online Now & Needs Attention previews (8s Redis cache) |
+| `GET` | `/api/admin/users` | Any active admin | Paginated searchable customer list (phone, MAC, receipt) with status filter (`online`, `paid_offline`, `paid_not_connected`, `expired`, `never_paid`) |
+| `GET` | `/api/admin/users/:id` | Any active admin | Customer profile drawer with full transaction and session history |
+| `GET` | `/api/admin/online` | Any active admin | Paginated live connected devices (`ACTIVE` session seen on router within last 90 seconds) |
+| `POST` | `/api/admin/online/:id/disconnect` | `OWNER`, `STAFF` | Disconnect an online device immediately (requires a reason, recorded in `AdminAuditLog`) |
+| `GET` | `/api/admin/needs-attention` | Any active admin | Operational queue: paid-not-connected (flagged `> 2 min`), failed provisioning, offline routers, and stuck pending payments |
+| `POST` | `/api/admin/needs-attention/:id/connect` | `OWNER`, `STAFF` | Idempotent "Connect now" re-provisioning for a PAID transaction with optional operator note (audit-logged) |
+| `GET` | `/api/admin/vouchers` | Any active admin | Paginated voucher inventory (hashes never returned; shows prefix, batch, status, package, expiry) |
+| `POST` | `/api/admin/vouchers/batch` | `OWNER`, `STAFF` | Generate 1–500 vouchers (stores SHA-256 hashes only; returns plaintext codes ONCE for print/CSV export) |
+| `POST` | `/api/admin/vouchers/:id/cancel` | `OWNER`, `STAFF` | Cancel an `UNUSED` voucher (audit-logged) |
+| `GET` | `/api/admin/reports` | Any active admin | Revenue breakdown by day (EAT), package, and router (`from`, `to`, `routerId`) |
+| `GET` | `/api/admin/reports/export` | Any active admin | Formula-safe CSV export of report breakdowns (`groupBy=day\|package\|router`) |
+| `GET` | `/api/admin/audit-logs` | `OWNER` | Paginated `AdminAuditLog` (`type=admin`) and `DeviceSwitchAudit` (`type=device_switches`) |
+| `GET` | `/api/admin/staff` | `OWNER` | List admin accounts (`OWNER` / `STAFF`) |
+| `POST` | `/api/admin/staff` | `OWNER` | Create an `OWNER` or `STAFF` account with strong password policy & forced first-login rotation |
+| `PATCH` | `/api/admin/staff/:id` | `OWNER` | Update staff name/role or deactivate/reactivate (self-deactivation/demotion blocked) |
+| `POST` | `/api/admin/staff/:id/reset-password` | `OWNER` | Set temporary strong password and force rotation (`mustChangePassword = true`) on next login |
 
 ### Socket.IO Live Events
 
-Clients join a room named directly after the `transactionId`:
+Captive portal clients join a room named directly after the `transactionId`:
 
 ```js
 socket.emit('transaction:subscribe', { transactionId }, (ack) => console.log(ack));
@@ -146,6 +163,13 @@ socket.on('session:provisioning', (data) => console.log('Provisioning:', data));
 socket.on('session:active', (data) => console.log('Connected:', data));
 socket.on('session:failed', (data) => console.log('Provision delayed:', data));
 socket.on('session:expired', (data) => console.log('Session ended:', data));
+```
+
+Authenticated Admin Dashboard clients subscribe to the live operations room (`admin:live`) using their `httpOnly` `wifi_admin_session` cookie (or Bearer JWT):
+
+```js
+socket.emit('admin:subscribe', {}, (ack) => console.log(ack)); // { ok: true, room: 'admin:live' }
+socket.on('admin:metrics:updated', (data) => console.log('Live refresh:', data));
 ```
 
 ---
@@ -323,9 +347,21 @@ The customer captive portal is served at **`/portal`** (server-rendered English-
 
 ---
 
-## Admin Dashboard (Stage 2 — React + Vite + TypeScript Foundation)
+## Admin Dashboard (Stages 2 & C — Full Live React + Vite + TypeScript Console)
 
-The production admin dashboard lives in `admin/` (React 18, TypeScript, Vite, React Router, TanStack Query, Radix UI primitives, plain CSS — zero inline styles under strict Helmet CSP) and is served directly by Express at **`/admin`** from `admin/dist/`.
+The production admin dashboard lives in `admin/` (React 18, TypeScript, Vite with route-level `React.lazy` code splitting, React Router, TanStack Query, Radix UI primitives, plain CSS — zero inline styles under strict Helmet CSP, light & dark mode, mobile drawer) and is served directly by Express at **`/admin`** from `admin/dist/`.
+
+### Pages & Roles
+- **Monitor (OWNER & STAFF)**: **Overview** (`/admin`, date-range & router filter, KPI deltas, inline SVG charts, peak hours heatmap, funnel, live Online Now & Needs Attention panels), **Online Now** (`/admin/online`, Disconnect with required reason), **Needs Attention** (`/admin/attention`, paid-not-connected queue highlighted `> 2 min` with idempotent "Connect now" & notes, offline routers, stuck pending), **Users** (`/admin/users`, search phone/MAC/receipt, status filters, detail drawer).
+- **Operations (OWNER & STAFF)**: **Transactions** (`/admin/transactions`, pagination, search/filters, raw callback forensics drawer, Reconcile, CSV export), **Sessions** (`/admin/sessions`, re-provision, audited Revoke), **Packages** (`/admin/packages`, CRUD + activate/deactivate, no hard deletes), **Pricing & Portal** (`/admin/pricing`, OWNER write / STAFF read-only), **Vouchers** (`/admin/vouchers`, hashed batches with one-time plain code print/CSV, cancel unused), **Routers** (`/admin/routers`, AES-256-GCM encrypted credentials at rest, Test Connection).
+- **Insights & Admin**: **Reports** (`/admin/reports`, revenue by day/package/router + CSV), **Account & Security** (`/admin/security`), plus **OWNER-only** **Audit Log** (`/admin/audit`), **Staff Management** (`/admin/staff`), and **System Posture** (`/admin/system`).
+
+### Live Presence & Background Job (`router-sync`)
+- Repeatable BullMQ job `router-sync` (`src/jobs/workers/router-sync.worker.js`, every `ROUTER_SYNC_INTERVAL_MS`, default 30s) polls `router.listActiveSessions()`, updates `Session.isOnline` & `Session.lastSeenAt`, stores a lightweight snapshot in Redis (`presence:sessions`), invalidates the 8-second dashboard aggregate cache, and broadcasts `admin:metrics:updated` to authenticated admins in `admin:live` (with automatic polling fallback and a topbar **Live / Polling** indicator).
+- **Metric definitions**:
+  - **Online now**: `ACTIVE` unexpired session with `isOnline = true` and `lastSeenAt` within `ONLINE_PRESENCE_WINDOW_SECONDS` (default 90s).
+  - **Paid but offline**: `ACTIVE` unexpired session not seen on the router within the last 90s.
+  - **Paid but not connected**: `PAID` transaction with no session or session still in `PROVISIONING` (highlighted when waiting `> 2 minutes`).
 
 ### Build & Run
 ```powershell
@@ -337,14 +373,18 @@ npm run dev:stable
 npm run admin:dev
 ```
 
-### Security & Role Configuration (`.env`)
+### Security, Presence & Cache Configuration (`.env`)
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ADMIN_SESSION_TIMEOUT_MINUTES` | `60` | Sliding/fixed lifetime in minutes for both the admin JWT and `httpOnly` `wifi_admin_session` cookie |
 | `ADMIN_COOKIE_SECURE` | *(auto)* | Optional boolean override (`true` automatically in production or over HTTPS) |
+| `ENCRYPTION_KEY` | *(recommended 64-hex)* | AES-256-GCM key used by `src/lib/crypto.js` to encrypt `Router.password` at rest |
+| `ROUTER_SYNC_INTERVAL_MS` | `30000` | Cadence (ms) of the `router-sync` BullMQ presence worker |
+| `ONLINE_PRESENCE_WINDOW_SECONDS` | `90` | Max seconds since `lastSeenAt` for an `ACTIVE` session to count as **Online now** |
+| `DASHBOARD_CACHE_TTL_SECONDS` | `8` | Short Redis cache TTL (5–10s) for `GET /api/admin/dashboard/overview` aggregates |
 
-- **Roles (`AdminRole`)**: `OWNER` and `STAFF` (legacy `SUPER_ADMIN` maps to `OWNER`, `OPERATOR` maps to `STAFF`). `OWNER`-only views (such as `System Posture` backed by `GET /api/admin/system/info`) are enforced on the server and hidden for `STAFF` in the UI.
-- **Forced First-Login Password Rotation**: Any admin account still using the default seed password is redirected to `/admin/change-password` on sign-in, and operational API endpoints return `403 PASSWORD_CHANGE_REQUIRED` until a strong password (10+ characters, uppercase, lowercase, number, and symbol) is set.
+- **Roles (`AdminRole`)**: `OWNER` and `STAFF` (legacy `SUPER_ADMIN` maps to `OWNER`, `OPERATOR` maps to `STAFF`). `OWNER`-only endpoints (`/system/info`, `/pricing` writes, `/audit-logs`, `/staff/*`) are enforced on the server and hidden for `STAFF` in the UI.
+- **Forced Password Rotation**: Any account using the default seed password OR flagged with `mustChangePassword = true` (set automatically on staff creation/reset) is redirected to `/admin/change-password` and blocked with `403 PASSWORD_CHANGE_REQUIRED` until rotated.
 
 ---
 

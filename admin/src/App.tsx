@@ -1,18 +1,58 @@
-import React, { useCallback } from 'react';
+import React, { Suspense, lazy, useCallback } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider, useToast } from './components/ToastProvider';
 import { AuthProvider, useAuth } from './lib/auth';
+import { AdminLiveProvider } from './lib/live';
 import { ThemeProvider } from './lib/theme';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { PricingPage } from './pages/PricingPage';
-import { SecurityPage } from './pages/SecurityPage';
-import { SystemPage } from './pages/SystemPage';
+
+// Route-level code splitting for fast initial dashboard load
+const OverviewPage = lazy(() =>
+  import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })),
+);
+const UsersPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })));
+const OnlineNowPage = lazy(() =>
+  import('./pages/OnlineNowPage').then((m) => ({ default: m.OnlineNowPage })),
+);
+const NeedsAttentionPage = lazy(() =>
+  import('./pages/NeedsAttentionPage').then((m) => ({ default: m.NeedsAttentionPage })),
+);
+const TransactionsPage = lazy(() =>
+  import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })),
+);
+const SessionsPage = lazy(() =>
+  import('./pages/SessionsPage').then((m) => ({ default: m.SessionsPage })),
+);
+const PackagesPage = lazy(() =>
+  import('./pages/PackagesPage').then((m) => ({ default: m.PackagesPage })),
+);
+const PricingPage = lazy(() =>
+  import('./pages/PricingPage').then((m) => ({ default: m.PricingPage })),
+);
+const VouchersPage = lazy(() =>
+  import('./pages/VouchersPage').then((m) => ({ default: m.VouchersPage })),
+);
+const RoutersPage = lazy(() =>
+  import('./pages/RoutersPage').then((m) => ({ default: m.RoutersPage })),
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage })),
+);
+const AuditLogPage = lazy(() =>
+  import('./pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage })),
+);
+const StaffPage = lazy(() => import('./pages/StaffPage').then((m) => ({ default: m.StaffPage })));
+const SecurityPage = lazy(() =>
+  import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })),
+);
+const SystemPage = lazy(() =>
+  import('./pages/SystemPage').then((m) => ({ default: m.SystemPage })),
+);
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -22,6 +62,15 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+function PageLoader() {
+  return (
+    <div className="page-stack" role="status" aria-live="polite">
+      <div className="card skeleton-card" />
+      <div className="card skeleton-chart" />
+    </div>
+  );
+}
 
 function ProtectedRoutes() {
   const { isAuthenticated, isLoading, mustChangePassword } = useAuth();
@@ -69,26 +118,55 @@ function AuthRoutesWithToast() {
 
   return (
     <AuthProvider onSessionExpired={handleSessionExpired}>
-      <Routes>
-        <Route path="/login" element={<LoginPage />} />
-        <Route path="/change-password" element={<ChangePasswordPage />} />
-        <Route element={<ProtectedRoutes />}>
-          <Route element={<AppShell />}>
-            <Route index element={<OverviewPage />} />
-            <Route path="pricing" element={<PricingPage />} />
-            <Route path="security" element={<SecurityPage />} />
-            <Route
-              path="system"
-              element={
-                <OwnerOnlyRoute>
-                  <SystemPage />
-                </OwnerOnlyRoute>
-              }
-            />
-            <Route path="*" element={<NotFoundPage />} />
-          </Route>
-        </Route>
-      </Routes>
+      <AdminLiveProvider>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/change-password" element={<ChangePasswordPage />} />
+            <Route element={<ProtectedRoutes />}>
+              <Route element={<AppShell />}>
+                <Route index element={<OverviewPage />} />
+                <Route path="online" element={<OnlineNowPage />} />
+                <Route path="attention" element={<NeedsAttentionPage />} />
+                <Route path="users" element={<UsersPage />} />
+                <Route path="transactions" element={<TransactionsPage />} />
+                <Route path="sessions" element={<SessionsPage />} />
+                <Route path="packages" element={<PackagesPage />} />
+                <Route path="pricing" element={<PricingPage />} />
+                <Route path="vouchers" element={<VouchersPage />} />
+                <Route path="routers" element={<RoutersPage />} />
+                <Route path="reports" element={<ReportsPage />} />
+                <Route path="security" element={<SecurityPage />} />
+                <Route
+                  path="audit"
+                  element={
+                    <OwnerOnlyRoute>
+                      <AuditLogPage />
+                    </OwnerOnlyRoute>
+                  }
+                />
+                <Route
+                  path="staff"
+                  element={
+                    <OwnerOnlyRoute>
+                      <StaffPage />
+                    </OwnerOnlyRoute>
+                  }
+                />
+                <Route
+                  path="system"
+                  element={
+                    <OwnerOnlyRoute>
+                      <SystemPage />
+                    </OwnerOnlyRoute>
+                  }
+                />
+                <Route path="*" element={<NotFoundPage />} />
+              </Route>
+            </Route>
+          </Routes>
+        </Suspense>
+      </AdminLiveProvider>
     </AuthProvider>
   );
 }
