@@ -879,7 +879,10 @@ export function createAdminService({
           user: record.username || '',
           password: plainPassword,
           tls: record.useTls,
+          tlsRejectUnauthorized: config.router.tlsRejectUnauthorized,
           timeoutSeconds: 3,
+          reuseConnections: false,
+          maxRetries: 0,
           hotspotServer: record.hotspotServer || 'all',
         });
 

@@ -19,7 +19,7 @@ import { createAuthorizeSessionProcessor } from '../jobs/authorize-session.js';
 import { jobQueues } from '../jobs/queues.js';
 import { normalizeEffectiveRole } from '../middleware/auth.js';
 import { realtimeEvents } from '../sockets/index.js';
-import { routerService } from './router.js';
+import { routerManager, routerService } from './router.js';
 import { sessionService } from './session.service.js';
 import { hashVoucherCode } from './voucher.service.js';
 
@@ -146,6 +146,7 @@ function generateVoucherCode() {
 export function createDashboardService({
   prismaClient = prisma,
   router = routerService,
+  manager = null,
   sessions = sessionService,
   queues = jobQueues,
   realtime = realtimeEvents,
@@ -154,15 +155,25 @@ export function createDashboardService({
   invalidateCache = invalidateDashboardCache,
   onlineWindowSeconds = config.dashboard?.onlinePresenceWindowSeconds ?? 90,
   cacheTtlSeconds = config.dashboard?.cacheTtlSeconds ?? 8,
+  tetherConfig = config.tether,
   log = logger,
 } = {}) {
+  const effectiveManager = manager || (router === routerService ? routerManager : null);
   const onlineWindowMs = Math.max(10, Number(onlineWindowSeconds) || 90) * 1000;
   const authorizeProcessor = createAuthorizeSessionProcessor({
     prismaClient,
     router,
+    manager: effectiveManager,
     realtime,
     log,
   });
+
+  async function resolveSessionRouter(routerId) {
+    if (routerId && effectiveManager?.getRouterById) {
+      return effectiveManager.getRouterById(routerId);
+    }
+    return router;
+  }
 
   async function writeAuditLog({ admin = null, action, targetType, targetId = null, metadata = null, ipAddress = null }) {
     if (!prismaClient.adminAuditLog?.create) return null;
@@ -243,6 +254,8 @@ export function createDashboardService({
       routersRows,
       periodSessions,
       prevPeriodSessions,
+      flaggedForReviewCount,
+      suspendedForTetherCount,
     ] = await Promise.all([
       prismaClient.customer.count(),
       prismaClient.transaction.findMany({
@@ -354,6 +367,12 @@ export function createDashboardService({
           createdAt: { gte: resolved.prevStart, lt: resolved.prevEnd },
         },
         select: { id: true, durationMinutes: true, startsAt: true, endedAt: true },
+      }),
+      prismaClient.session.count({
+        where: { ...sessRouterFilter, flaggedForReview: true },
+      }),
+      prismaClient.session.count({
+        where: { ...sessRouterFilter, status: 'ACTIVE', isSuspendedForTether: true },
       }),
     ]);
 
@@ -699,6 +718,8 @@ export function createDashboardService({
         pendingInPeriod: calcChangeMetric(pendingCurrent, pendingPrev),
         expiredSessions: expiredSessionsCount,
         revokedSessions: revokedSessionsCount,
+        flaggedForReview: flaggedForReviewCount,
+        suspendedForTether: suspendedForTetherCount,
         routersOnline: {
           online: routersOnline,
           offline: routersOffline,
@@ -744,6 +765,7 @@ export function createDashboardService({
         failedProvisioningCount,
         offlineRoutersCount: routersOffline,
         stuckPendingCount,
+        flaggedForReviewCount,
         items: paidNotConnectedItems.slice(0, 8),
       },
       routers: routerFilterOptions,
@@ -1082,7 +1104,7 @@ export function createDashboardService({
     const stuckCutoff = new Date(nowMs - 120_000);
     const txFilter = routerId ? { routerId } : {};
 
-    const [paidRows, stuckPendingRows, offlineRouterRows] = await Promise.all([
+    const [paidRows, stuckPendingRows, offlineRouterRows, flaggedForReviewCount] = await Promise.all([
       prismaClient.transaction.findMany({
         where: {
           ...txFilter,
@@ -1149,6 +1171,12 @@ export function createDashboardService({
             },
           })
         : Promise.resolve([]),
+      prismaClient.session.count({
+        where: {
+          ...(routerId ? { routerId } : {}),
+          flaggedForReview: true,
+        },
+      }),
     ]);
 
     const paidNotConnected = paidRows.map((tx) => {
@@ -1200,6 +1228,7 @@ export function createDashboardService({
         failedProvisioning: failedProvisioning.length,
         offlineRouters: offlineRouterRows.length,
         stuckPending: stuckPending.length,
+        flaggedForReview: flaggedForReviewCount,
       },
       paidNotConnected,
       failedProvisioning,
@@ -1864,6 +1893,361 @@ export function createDashboardService({
     };
   }
 
+  /**
+   * Hotspot (tethering) events feed + active policy configuration summary.
+   */
+  async function listTetherEvents({
+    action,
+    macAddress,
+    sessionId,
+    search,
+    page = 1,
+    limit = 25,
+  } = {}) {
+    const where = {
+      ...(action ? { action } : {}),
+      ...(macAddress ? { macAddress } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
+
+    if (search) {
+      const trimmed = search.trim();
+      const normalizedPhone = normalizeKenyanPhone(trimmed);
+      where.OR = [
+        { macAddress: { contains: trimmed, mode: 'insensitive' } },
+        { ipAddress: { contains: trimmed, mode: 'insensitive' } },
+        { session: { customer: { phone: { contains: trimmed, mode: 'insensitive' } } } },
+        ...(normalizedPhone && normalizedPhone !== trimmed
+          ? [{ session: { customer: { phone: { contains: normalizedPhone, mode: 'insensitive' } } } }]
+          : []),
+      ];
+    }
+
+    const skip = (page - 1) * limit;
+    const [items, total, flaggedCount, suspendedCount] = await Promise.all([
+      prismaClient.tetherEvent.findMany({
+        where,
+        orderBy: { detectedAt: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          router: { select: { id: true, name: true } },
+          session: {
+            select: {
+              id: true,
+              status: true,
+              macAddress: true,
+              tetherStrikes: true,
+              isSuspendedForTether: true,
+              flaggedForReview: true,
+              customer: { select: { id: true, phone: true } },
+              package: { select: { id: true, code: true, name: true } },
+            },
+          },
+        },
+      }),
+      prismaClient.tetherEvent.count({ where }),
+      prismaClient.session.count({ where: { flaggedForReview: true } }),
+      prismaClient.session.count({ where: { status: 'ACTIVE', isSuspendedForTether: true } }),
+    ]);
+
+    return {
+      items,
+      policy: {
+        mode: tetherConfig?.policy || 'suspend',
+        monitorIntervalMs: tetherConfig?.monitorIntervalMs ?? 15_000,
+        addressListName: tetherConfig?.addressListName || 'tether-suspect',
+        ttlValues: [...(tetherConfig?.ttlValues || [63, 127])],
+        suspendCooldownSeconds: tetherConfig?.suspendCooldownSeconds ?? 45,
+        strikesBeforeReview: tetherConfig?.strikesBeforeReview ?? 5,
+        countSuspendedTime: tetherConfig?.countSuspendedTime !== false,
+        notifySms: Boolean(tetherConfig?.notifySms),
+      },
+      counts: {
+        flaggedForReview: flaggedCount,
+        suspendedNow: suspendedCount,
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Sessions flagged for admin review (reached tether strike limit or blocked by tether policy).
+   */
+  async function listFlaggedSessions({ status, search, page = 1, limit = 25 } = {}) {
+    const where = {
+      flaggedForReview: true,
+      ...(status ? { status } : {}),
+    };
+
+    if (search) {
+      const trimmed = search.trim();
+      const normalizedPhone = normalizeKenyanPhone(trimmed);
+      where.OR = [
+        { macAddress: { contains: trimmed, mode: 'insensitive' } },
+        { ipAddress: { contains: trimmed, mode: 'insensitive' } },
+        { routerUsername: { contains: trimmed, mode: 'insensitive' } },
+        { customer: { phone: { contains: trimmed, mode: 'insensitive' } } },
+        ...(normalizedPhone && normalizedPhone !== trimmed
+          ? [{ customer: { phone: { contains: normalizedPhone, mode: 'insensitive' } } }]
+          : []),
+      ];
+    }
+
+    const skip = (page - 1) * limit;
+    const [items, total] = await Promise.all([
+      prismaClient.session.findMany({
+        where,
+        orderBy: [{ flaggedAt: 'desc' }, { updatedAt: 'desc' }],
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          transactionId: true,
+          macAddress: true,
+          ipAddress: true,
+          routerUsername: true,
+          status: true,
+          isOnline: true,
+          startsAt: true,
+          expiresAt: true,
+          tetherStrikes: true,
+          isSuspendedForTether: true,
+          tetherSuspendedAt: true,
+          tetherSuspendedUntil: true,
+          flaggedForReview: true,
+          flaggedReason: true,
+          flaggedAt: true,
+          customer: { select: { id: true, phone: true } },
+          package: { select: { id: true, code: true, name: true } },
+          router: { select: { id: true, name: true } },
+        },
+      }),
+      prismaClient.session.count({ where }),
+    ]);
+
+    return {
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Clear a session's review flag after operator investigation (audit-logged).
+   */
+  async function clearSessionReviewFlag(sessionId, { note = null, admin = null, ipAddress = null } = {}) {
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+      select: {
+        id: true,
+        routerId: true,
+        macAddress: true,
+        ipAddress: true,
+        tetherStrikes: true,
+        flaggedForReview: true,
+        flaggedReason: true,
+      },
+    });
+    if (!session) {
+      throw new NotFoundError('Session not found');
+    }
+
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 300) : null;
+    const now = new Date();
+
+    const updated = await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        flaggedForReview: false,
+        flaggedReason: null,
+        flaggedAt: null,
+      },
+    });
+
+    await prismaClient.tetherEvent.create({
+      data: {
+        sessionId: session.id,
+        routerId: session.routerId || null,
+        macAddress: session.macAddress,
+        ipAddress: session.ipAddress || null,
+        policy: tetherConfig?.policy || 'suspend',
+        action: 'FLAG_CLEARED',
+        strikeNumber: session.tetherStrikes || 0,
+        detectedAt: now,
+        details: {
+          clearedBy: admin?.email || null,
+          previousReason: session.flaggedReason || null,
+          note: cleanNote,
+        },
+      },
+    });
+
+    await writeAuditLog({
+      admin,
+      action: 'TETHER_FLAG_CLEARED',
+      targetType: 'SESSION',
+      targetId: session.id,
+      ipAddress,
+      metadata: {
+        previousReason: session.flaggedReason || null,
+        tetherStrikes: session.tetherStrikes,
+        note: cleanNote,
+      },
+    });
+
+    await safeInvalidateCache('tether-flag-cleared');
+    return {
+      sessionId: updated.id,
+      flaggedForReview: false,
+      note: cleanNote,
+    };
+  }
+
+  /**
+   * Manually resume a tether-suspended/blocked ACTIVE session immediately on the router.
+   */
+  async function resumeTetherSuspendedSession(
+    sessionId,
+    { note = null, admin = null, ipAddress = null } = {},
+  ) {
+    const session = await prismaClient.session.findUnique({
+      where: { id: sessionId },
+    });
+    if (!session) {
+      throw new NotFoundError('Session not found');
+    }
+
+    const now = new Date();
+    if (session.status !== 'ACTIVE') {
+      throw new ConflictError(`Cannot resume session with status ${session.status}`);
+    }
+    if (session.expiresAt && new Date(session.expiresAt) <= now) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: {
+          status: 'EXPIRED',
+          endedAt: session.expiresAt,
+          isOnline: false,
+          isSuspendedForTether: false,
+          tetherSuspendedAt: null,
+          tetherSuspendedUntil: null,
+        },
+      });
+      throw new ConflictError('Cannot resume an expired session');
+    }
+
+    const targetRouter = await resolveSessionRouter(session.routerId);
+    const resumeResult =
+      typeof targetRouter?.resumeUser === 'function'
+        ? await targetRouter.resumeUser({
+            routerUserId: session.routerUserId,
+            username: session.routerUsername,
+            password: session.routerPassword,
+            macAddress: session.macAddress,
+            ipAddress: session.ipAddress,
+          })
+        : { resumed: true, loggedInImmediately: false };
+
+    const countSuspendedTime = tetherConfig?.countSuspendedTime !== false;
+    const suspendedAtMs = session.tetherSuspendedAt
+      ? new Date(session.tetherSuspendedAt).getTime()
+      : now.getTime();
+    const suspendedMs = session.isSuspendedForTether ? Math.max(0, now.getTime() - suspendedAtMs) : 0;
+    const nextExpiresAt =
+      !countSuspendedTime && session.expiresAt && suspendedMs > 0
+        ? new Date(new Date(session.expiresAt).getTime() + suspendedMs)
+        : session.expiresAt;
+
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 300) : null;
+
+    const updated = await prismaClient.session.update({
+      where: { id: session.id },
+      data: {
+        isSuspendedForTether: false,
+        tetherSuspendedAt: null,
+        tetherSuspendedUntil: null,
+        ...(nextExpiresAt && !countSuspendedTime && suspendedMs > 0
+          ? { expiresAt: nextExpiresAt }
+          : {}),
+        ...(resumeResult?.loggedInImmediately ? { isOnline: true, lastSeenAt: now } : {}),
+      },
+    });
+
+    await prismaClient.tetherEvent
+      .updateMany({
+        where: {
+          sessionId: session.id,
+          action: { in: ['SUSPENDED', 'BLOCKED'] },
+          restoredAt: null,
+        },
+        data: { restoredAt: now },
+      })
+      .catch(() => {});
+
+    await prismaClient.tetherEvent.create({
+      data: {
+        sessionId: session.id,
+        routerId: session.routerId || null,
+        macAddress: session.macAddress,
+        ipAddress: session.ipAddress || null,
+        policy: tetherConfig?.policy || 'suspend',
+        action: 'RESTORED',
+        strikeNumber: session.tetherStrikes || 0,
+        detectedAt: now,
+        restoredAt: now,
+        details: {
+          autoRestored: false,
+          resumedBy: admin?.email || null,
+          note: cleanNote,
+          loggedInImmediately: Boolean(resumeResult?.loggedInImmediately),
+        },
+      },
+    });
+
+    await writeAuditLog({
+      admin,
+      action: 'TETHER_SESSION_RESUMED',
+      targetType: 'SESSION',
+      targetId: session.id,
+      ipAddress,
+      metadata: {
+        note: cleanNote,
+        resumedOnRouter: Boolean(resumeResult?.resumed),
+        loggedInImmediately: Boolean(resumeResult?.loggedInImmediately),
+      },
+    });
+
+    if (realtime?.emitSessionTether) {
+      realtime.emitSessionTether(session.transactionId, {
+        sessionId: session.id,
+        action: 'RESTORED',
+        tetherSuspended: false,
+        tetherSuspendedUntil: null,
+        expiresAt: updated.expiresAt,
+        message: 'Hotspot connection restored by operator.',
+      });
+    }
+
+    await safeInvalidateCache('tether-session-resumed');
+    return {
+      resumed: true,
+      sessionId: updated.id,
+      expiresAt: updated.expiresAt,
+      loggedInImmediately: Boolean(resumeResult?.loggedInImmediately),
+      note: cleanNote,
+    };
+  }
+
   return {
     getOverview,
     listUsers,
@@ -1882,6 +2266,10 @@ export function createDashboardService({
     createStaff,
     updateStaff,
     resetStaffPassword,
+    listTetherEvents,
+    listFlaggedSessions,
+    clearSessionReviewFlag,
+    resumeTetherSuspendedSession,
   };
 }
 

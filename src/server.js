@@ -6,6 +6,7 @@ import { logger } from './lib/logger.js';
 import { checkDatabaseHealth, disconnectPrisma } from './lib/prisma.js';
 import { checkRedisHealth, disconnectRedis } from './lib/redis.js';
 import { billingService } from './services/billing.service.js';
+import { routerManager } from './services/router.js';
 import { sessionService } from './services/session.service.js';
 import { closeSocketServer, initSocketServer } from './sockets/index.js';
 
@@ -55,7 +56,12 @@ async function shutdown(signal, exitCode = 0) {
         server.close((err) => (err ? reject(err) : resolve()));
       });
     }
-    await Promise.allSettled([stopWorkers(), disconnectPrisma(), disconnectRedis()]);
+    await Promise.allSettled([
+      stopWorkers(),
+      routerManager.closeAll(),
+      disconnectPrisma(),
+      disconnectRedis(),
+    ]);
     clearTimeout(forceExitTimer);
     logger.info('Clean shutdown completed');
     process.exit(exitCode);

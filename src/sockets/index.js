@@ -200,6 +200,15 @@ export function createRealtimeEmitter(getIo = () => ioInstance) {
       emitToTransaction(transactionId, 'session:expired', payload);
       emitAdminUpdate({ reason: 'session-expired', transactionId, sessionId: payload?.sessionId });
     },
+    emitSessionTether(transactionId, payload) {
+      emitToTransaction(transactionId, 'session:tether', payload);
+      emitAdminUpdate({
+        reason: 'session-tether',
+        transactionId,
+        sessionId: payload?.sessionId,
+        action: payload?.action,
+      });
+    },
     emitAdminUpdate,
   };
 }

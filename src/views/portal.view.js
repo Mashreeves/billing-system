@@ -98,6 +98,10 @@ export function renderPortalHtml({
       <span class="pill pill-success">Welcome back</span>
       <h2 id="active-pkg-name">Active WiFi Session</h2>
       <p class="muted" id="active-pkg-meta"></p>
+      <div class="banner banner-warning" id="tether-banner" role="alert" hidden>
+        <strong>Hotspot sharing detected</strong>
+        <p id="tether-banner-text">Hotspot sharing detected. Turn it off to reconnect.</p>
+      </div>
       <div class="countdown-box">
         <span class="countdown-label">Time Remaining</span>
         <strong class="countdown-value" id="active-countdown">--:--:--</strong>

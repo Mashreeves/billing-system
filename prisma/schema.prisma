@@ -42,6 +42,15 @@ enum PricingMode {
   HOURLY
 }
 
+enum TetherAction {
+  WARNED
+  SUSPENDED
+  BLOCKED
+  RESTORED
+  FLAGGED_REVIEW
+  FLAG_CLEARED
+}
+
 model Package {
   id                String      @id @default(uuid())
   code              String      @unique // Human-friendly slug, e.g. "1HR", "1DAY", "1WK"
@@ -168,10 +177,17 @@ model Session {
   revokeReason      String?       @map("revoke_reason")
   provisionAttempts Int           @default(0) @map("provision_attempts")
   provisionError    String?       @map("provision_error")
-  switchCount       Int           @default(0) @map("switch_count")
-  lastSwitchedAt    DateTime?     @map("last_switched_at")
-  createdAt         DateTime      @default(now()) @map("created_at")
-  updatedAt         DateTime      @updatedAt @map("updated_at")
+  switchCount          Int       @default(0) @map("switch_count")
+  lastSwitchedAt       DateTime? @map("last_switched_at")
+  tetherStrikes        Int       @default(0) @map("tether_strikes")
+  isSuspendedForTether Boolean   @default(false) @map("is_suspended_for_tether")
+  tetherSuspendedAt    DateTime? @map("tether_suspended_at")
+  tetherSuspendedUntil DateTime? @map("tether_suspended_until")
+  flaggedForReview     Boolean   @default(false) @map("flagged_for_review")
+  flaggedReason        String?   @map("flagged_reason")
+  flaggedAt            DateTime? @map("flagged_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
 
   transaction      Transaction?        @relation(fields: [transactionId], references: [id], onDelete: Restrict)
   voucher          Voucher?            @relation(fields: [voucherId], references: [id], onDelete: Restrict)
@@ -180,13 +196,40 @@ model Session {
   router           Router?             @relation(fields: [routerId], references: [id], onDelete: SetNull)
   deviceSwitchOtps DeviceSwitchOtp[]
   deviceSwitches   DeviceSwitchAudit[]
+  tetherEvents     TetherEvent[]
 
   @@index([macAddress, status])
   @@index([status, expiresAt])
   @@index([status, isOnline, lastSeenAt])
+  @@index([flaggedForReview, status])
+  @@index([isSuspendedForTether, tetherSuspendedUntil])
   @@index([routerId, status])
   @@index([customerId])
   @@map("sessions")
+}
+
+// Records hotspot (tethering) detection, automatic suspend/restore actions, and review flags.
+model TetherEvent {
+  id           String       @id @default(uuid())
+  sessionId    String       @map("session_id")
+  routerId     String?      @map("router_id")
+  macAddress   String       @map("mac_address")
+  ipAddress    String?      @map("ip_address")
+  policy       String
+  action       TetherAction
+  strikeNumber Int          @default(0) @map("strike_number")
+  detectedAt   DateTime     @default(now()) @map("detected_at")
+  restoredAt   DateTime?    @map("restored_at")
+  details      Json?
+
+  session Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  router  Router? @relation(fields: [routerId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, detectedAt])
+  @@index([macAddress, detectedAt])
+  @@index([action, detectedAt])
+  @@index([detectedAt])
+  @@map("tether_events")
 }
 
 // Short-lived SMS OTP challenges for switching a bound session to another device MAC.
@@ -361,6 +404,7 @@ model Router {
 
   transactions Transaction[]
   sessions     Session[]
+  tetherEvents TetherEvent[]
 
   @@index([isActive])
   @@map("routers")

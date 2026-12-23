@@ -373,6 +373,12 @@ export function OverviewPage() {
           <strong className="kpi-value">{kpis.avgSessionMinutes.current} min</strong>
           <small className="muted">
             {kpis.expiredSessions} expired · {kpis.revokedSessions} revoked
+            {(kpis.flaggedForReview ?? 0) > 0 ? (
+              <>
+                {' · '}
+                <Link to="/tether">{kpis.flaggedForReview} flagged</Link>
+              </>
+            ) : null}
           </small>
         </article>
       </section>

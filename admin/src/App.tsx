@@ -22,6 +22,9 @@ const OnlineNowPage = lazy(() =>
 const NeedsAttentionPage = lazy(() =>
   import('./pages/NeedsAttentionPage').then((m) => ({ default: m.NeedsAttentionPage })),
 );
+const TetherPage = lazy(() =>
+  import('./pages/TetherPage').then((m) => ({ default: m.TetherPage })),
+);
 const TransactionsPage = lazy(() =>
   import('./pages/TransactionsPage').then((m) => ({ default: m.TransactionsPage })),
 );
@@ -128,6 +131,7 @@ function AuthRoutesWithToast() {
                 <Route index element={<OverviewPage />} />
                 <Route path="online" element={<OnlineNowPage />} />
                 <Route path="attention" element={<NeedsAttentionPage />} />
+                <Route path="tether" element={<TetherPage />} />
                 <Route path="users" element={<UsersPage />} />
                 <Route path="transactions" element={<TransactionsPage />} />
                 <Route path="sessions" element={<SessionsPage />} />

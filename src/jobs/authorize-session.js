@@ -4,7 +4,7 @@ import { NotFoundError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { logRedisErrorThrottled } from '../lib/redis.js';
-import { routerService } from '../services/router.js';
+import { routerManager, routerService } from '../services/router.js';
 import { realtimeEvents } from '../sockets/index.js';
 import { buildBullConnectionOptions, QUEUE_NAMES } from './queues.js';
 
@@ -26,9 +26,19 @@ function generateRouterCredentials() {
 export function createAuthorizeSessionProcessor({
   prismaClient = prisma,
   router = routerService,
+  manager = null,
   realtime = realtimeEvents,
   log = logger,
 } = {}) {
+  const effectiveManager = manager || (router === routerService ? routerManager : null);
+
+  async function resolveRouter(routerId) {
+    if (routerId && effectiveManager?.getRouterById) {
+      return effectiveManager.getRouterById(routerId);
+    }
+    return router;
+  }
+
   return async function processAuthorizeSessionJob(job) {
     const { transactionId } = job.data;
 
@@ -76,6 +86,7 @@ export function createAuthorizeSessionProcessor({
             transactionId: transaction.id,
             customerId: transaction.customerId,
             packageId: transaction.packageId,
+            ...(transaction.routerId ? { routerId: transaction.routerId } : {}),
             macAddress: transaction.macAddress,
             ipAddress: transaction.ipAddress,
             routerUsername,
@@ -111,9 +122,10 @@ export function createAuthorizeSessionProcessor({
       data: { provisionAttempts: { increment: 1 } },
     });
 
+    const targetRouter = await resolveRouter(session.routerId || transaction.routerId);
     let routerResult;
     try {
-      routerResult = await router.grantAccess({
+      routerResult = await targetRouter.grantAccess({
         username: session.routerUsername,
         password: session.routerPassword,
         macAddress: session.macAddress,
@@ -173,7 +185,7 @@ export function createAuthorizeSessionProcessor({
         transactionId: transaction.id,
         sessionId: activeSession.id,
         macAddress: activeSession.macAddress,
-        driver: router.driverName,
+        driver: targetRouter.driverName,
         expiresAt,
       },
       'Authorized WiFi hotspot session',

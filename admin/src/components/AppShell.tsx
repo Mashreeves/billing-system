@@ -17,6 +17,7 @@ import {
   Radio,
   Router as RouterIcon,
   Server,
+  ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -55,6 +56,10 @@ function SidebarNav({
       <NavLink to="/attention" className={linkClass} onClick={onNavigate}>
         <AlertTriangle size={17} aria-hidden="true" />
         <span>Needs Attention</span>
+      </NavLink>
+      <NavLink to="/tether" className={linkClass} onClick={onNavigate}>
+        <ShieldAlert size={17} aria-hidden="true" />
+        <span>Tether &amp; Reviews</span>
       </NavLink>
       <NavLink to="/users" className={linkClass} onClick={onNavigate}>
         <Users size={17} aria-hidden="true" />

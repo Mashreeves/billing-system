@@ -347,7 +347,7 @@ The customer captive portal is served at **`/portal`** (server-rendered English-
 The production admin dashboard lives in `admin/` (React 18, TypeScript, Vite with route-level `React.lazy` code splitting, React Router, TanStack Query, Radix UI primitives, plain CSS — zero inline styles under strict Helmet CSP, light & dark mode, mobile drawer) and is served directly by Express at **`/admin`** from `admin/dist/`.
 
 ### Pages & Roles
-- **Monitor (OWNER & STAFF)**: **Overview** (`/admin`, date-range & router filter, KPI deltas, inline SVG charts, peak hours heatmap, funnel, live Online Now & Needs Attention panels), **Online Now** (`/admin/online`, Disconnect with required reason), **Needs Attention** (`/admin/attention`, paid-not-connected queue highlighted `> 2 min` with idempotent "Connect now" & notes, offline routers, stuck pending), **Users** (`/admin/users`, search phone/MAC/receipt, status filters, detail drawer).
+- **Monitor (OWNER & STAFF)**: **Overview** (`/admin`, date-range & router filter, KPI deltas, inline SVG charts, peak hours heatmap, funnel, live Online Now & Needs Attention panels), **Online Now** (`/admin/online`, Disconnect with required reason), **Needs Attention** (`/admin/attention`, paid-not-connected queue highlighted `> 2 min` with idempotent "Connect now" & notes, offline routers, stuck pending), **Tether & Reviews** (`/admin/tether`, hotspot-sharing events & sessions flagged for admin review with Resume / Clear Flag / Revoke), **Users** (`/admin/users`, search phone/MAC/receipt, status filters, detail drawer).
 - **Operations (OWNER & STAFF)**: **Transactions** (`/admin/transactions`, pagination, search/filters, raw callback forensics drawer, Reconcile, CSV export), **Sessions** (`/admin/sessions`, re-provision, audited Revoke), **Packages** (`/admin/packages`, CRUD + activate/deactivate, no hard deletes), **Pricing & Portal** (`/admin/pricing`, OWNER write / STAFF read-only), **Vouchers** (`/admin/vouchers`, hashed batches with one-time plain code print/CSV, cancel unused), **Routers** (`/admin/routers`, AES-256-GCM encrypted credentials at rest, Test Connection).
 - **Insights & Admin**: **Reports** (`/admin/reports`, revenue by day/package/router + CSV), **Account & Security** (`/admin/security`), plus **OWNER-only** **Audit Log** (`/admin/audit`), **Staff Management** (`/admin/staff`), and **System Posture** (`/admin/system`).
 
@@ -380,6 +380,45 @@ npm run admin:dev
 
 - **Roles (`AdminRole`)**: `OWNER` and `STAFF` (legacy `SUPER_ADMIN` maps to `OWNER`, `OPERATOR` maps to `STAFF`). `OWNER`-only endpoints (`/system/info`, `/pricing` writes, `/audit-logs`, `/staff/*`) are enforced on the server and hidden for `STAFF` in the UI.
 - **Forced Password Rotation**: Any account using the default seed password OR flagged with `mustChangePassword = true` (set automatically on staff creation/reset) is redirected to `/admin/change-password` and blocked with `403 PASSWORD_CHANGE_REQUIRED` until rotated.
+
+---
+
+## Real MikroTik, Multi-Router & Hotspot (Tethering) Detection (Stage E)
+
+See the complete step-by-step RouterOS setup and VirtualBox CHR / real-router lab guide in [`docs/mikrotik-setup.md`](docs/mikrotik-setup.md).
+
+### Production MikroTik Driver & Multi-Router Support
+- **API-SSL (`8729`) & TLS**: Enable `MIKROTIK_TLS=true` (`MIKROTIK_PORT=8729`) with configurable `MIKROTIK_TLS_REJECT_UNAUTHORIZED` (`false` for RouterOS self-signed certificates, `true` for CA-signed certificates).
+- **Connection Reuse, Timeouts & Retries**: `src/services/drivers/mikrotik.router.js` pools a serialized RouterOS API connection per router (idle close after `MIKROTIK_POOL_IDLE_MS`, default `60s`), retries transient socket/timeout drops (`MIKROTIK_MAX_RETRIES`, exponential backoff), fails fast on invalid credentials, and guarantees idempotent `grantAccess` and `revokeAccess`.
+- **Multi-Router Registry**: Register additional MikroTik routers in `/admin/routers`. Router passwords are encrypted at rest with AES-256-GCM (`ENCRYPTION_KEY`) and resolved dynamically per router via `routerManager` (`src/services/router.js`).
+
+### Hotspot (Tethering) Detection with Automatic Suspend & Restore
+- **Router Side**: Firewall mangle rules in [`docs/mikrotik-setup.md`](docs/mikrotik-setup.md) match hotspot-client packets arriving with forwarded TTL values (configurable `TETHER_TTL_VALUES`, default `63,127`) and add their source IP to `tether-suspect` with a short `30s` timeout.
+- **Backend Job (`tether-monitor`)**: Repeatable BullMQ worker (`src/jobs/workers/tether-monitor.worker.js`, every `TETHER_MONITOR_INTERVAL_MS`, default `15s`) polls `listSuspectAddresses()`, maps IP → MAC → `ACTIVE` session, and applies `TETHER_POLICY`:
+  - `off`: Disabled (still auto-restores any previously suspended active session).
+  - `warn`: Logs `WARNED` `TetherEvent` + increments strikes without disconnecting.
+  - `suspend` *(default)*: Disables the hotspot user (`disabled=yes`) and drops the active session for `TETHER_SUSPEND_COOLDOWN_SECONDS` (default `45s`), then automatically re-enables the user (`disabled=no`) so the device reconnects by MAC once hotspot sharing is off. Set `TETHER_COUNT_SUSPENDED_TIME=false` to pause/extend session expiry during suspension.
+  - `block`: Disables the hotspot user and holds the session for manual admin review in `/admin/tether`.
+- **Strike Flagging & Admin Panel**: Sessions reaching `TETHER_STRIKES_BEFORE_REVIEW` (default `5`) are flagged for review (`sessions.flagged_for_review = true`, never auto-revoked) and managed at **`/admin/tether`** via `GET /api/admin/tether/events`, `GET /api/admin/tether/flagged`, `POST /api/admin/tether/sessions/:id/resume`, and `POST /api/admin/tether/sessions/:id/clear-flag` (all audit-logged).
+- **Customer Portal Notice**: Suspended customers see **"Hotspot sharing detected. Turn it off to reconnect."** on `/portal`, plus optional SMS notifications when `TETHER_NOTIFY_SMS=true` (failures never block enforcement).
+- **Honest Limitations**: TTL-based tethering detection is **best-effort**. Technically sophisticated users can bypass it by altering outbound TTL on tethered devices or routing through an on-device proxy; misconfigured APs running NAT instead of Layer-2 Bridge mode can cause false positives (always validate in `TETHER_POLICY=warn` first); and whether a phone's own WiFi stays connected when its mobile hotspot starts is phone OS/chipset behaviour that the billing system cannot control. Simulated tether helpers on the mock router exist strictly for automated tests and are never exposed in the UI.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `MIKROTIK_TLS` | `false` | Enable RouterOS API-SSL (port `8729`) |
+| `MIKROTIK_TLS_REJECT_UNAUTHORIZED` | `false` | Require CA-verified TLS cert (`true`) or allow RouterOS self-signed cert (`false`) |
+| `MIKROTIK_REUSE_CONNECTIONS` | `true` | Reuse pooled RouterOS API connection per router with idle close |
+| `MIKROTIK_MAX_RETRIES` | `2` | Bounded retries with exponential backoff on transient socket/timeout errors |
+| `MIKROTIK_RETRY_DELAY_MS` | `500` | Base retry delay (ms) for transient MikroTik API errors |
+| `MIKROTIK_POOL_IDLE_MS` | `60000` | Idle close timeout (ms) for pooled RouterOS API connections |
+| `TETHER_POLICY` | `suspend` | `off` \| `warn` \| `suspend` \| `block` |
+| `TETHER_MONITOR_INTERVAL_MS` | `15000` | Polling cadence (ms) for `tether-monitor` BullMQ worker |
+| `TETHER_ADDRESS_LIST` | `tether-suspect` | RouterOS firewall address-list populated by TTL mangle rules |
+| `TETHER_TTL_VALUES` | `63,127` | Configurable forwarded TTL values documented for router mangle rules |
+| `TETHER_SUSPEND_COOLDOWN_SECONDS` | `45` | Cool-down before automatic `resumeUser` in `suspend` mode |
+| `TETHER_STRIKES_BEFORE_REVIEW` | `5` | Strikes before flagging session for admin review (no auto-revoke) |
+| `TETHER_COUNT_SUSPENDED_TIME` | `true` | `true`: expiry clock continues while suspended; `false`: extend expiry on restore |
+| `TETHER_NOTIFY_SMS` | `false` | Send optional tether alert via SMS provider interface (non-blocking) |
 
 ---
 

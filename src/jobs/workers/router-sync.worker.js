@@ -8,7 +8,7 @@ import {
   logRedisErrorThrottled,
   setSessionPresenceSnapshot,
 } from '../../lib/redis.js';
-import { routerService } from '../../services/router.js';
+import { routerManager, routerService } from '../../services/router.js';
 import { realtimeEvents } from '../../sockets/index.js';
 import { buildBullConnectionOptions, QUEUE_NAMES } from '../queues.js';
 
@@ -28,23 +28,65 @@ import { buildBullConnectionOptions, QUEUE_NAMES } from '../queues.js';
 export function createRouterSyncProcessor({
   prismaClient = prisma,
   router = routerService,
+  manager = null,
   presenceStore = setSessionPresenceSnapshot,
   invalidateCache = invalidateDashboardCache,
   realtime = realtimeEvents,
   onlineWindowSeconds = config.dashboard?.onlinePresenceWindowSeconds ?? 90,
   log = logger,
 } = {}) {
+  const effectiveManager = manager || (router === routerService ? routerManager : null);
+
   return async function processRouterSyncJob() {
     const now = new Date();
     const staleCutoffMs = now.getTime() - onlineWindowSeconds * 1000;
 
     let routerActiveEntries = [];
     let routerReachable = true;
-    try {
-      routerActiveEntries = (await router.listActiveSessions()) || [];
-    } catch (error) {
-      routerReachable = false;
-      log.warn({ err: error.message }, 'router-sync failed to fetch active hotspot sessions');
+
+    if (effectiveManager?.listActiveRouterTargets) {
+      const targets = await effectiveManager.listActiveRouterTargets();
+      let reachableCount = 0;
+      for (const target of targets) {
+        try {
+          const rows = (await target.router.listActiveSessions()) || [];
+          routerActiveEntries.push(...rows);
+          reachableCount += 1;
+          if (target.routerId && prismaClient.router?.update) {
+            await prismaClient.router
+              .update({
+                where: { id: target.routerId },
+                data: { lastStatus: 'ONLINE', lastCheckedAt: now, lastError: null },
+              })
+              .catch(() => {});
+          }
+        } catch (error) {
+          log.warn(
+            { err: error.message, routerName: target.routerName, routerId: target.routerId },
+            'router-sync failed to fetch active hotspot sessions',
+          );
+          if (target.routerId && prismaClient.router?.update) {
+            await prismaClient.router
+              .update({
+                where: { id: target.routerId },
+                data: {
+                  lastStatus: 'OFFLINE',
+                  lastCheckedAt: now,
+                  lastError: String(error.message || 'Unreachable').slice(0, 300),
+                },
+              })
+              .catch(() => {});
+          }
+        }
+      }
+      routerReachable = targets.length === 0 || reachableCount > 0;
+    } else {
+      try {
+        routerActiveEntries = (await router.listActiveSessions()) || [];
+      } catch (error) {
+        routerReachable = false;
+        log.warn({ err: error.message }, 'router-sync failed to fetch active hotspot sessions');
+      }
     }
 
     const activeByUser = new Map();

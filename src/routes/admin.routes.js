@@ -22,7 +22,9 @@ import {
   dashboardOverviewQuerySchema,
   disconnectOnlineBodySchema,
   listOnlineQuerySchema,
+  listFlaggedSessionsQuerySchema,
   listSessionsQuerySchema,
+  listTetherEventsQuerySchema,
   listTransactionsQuerySchema,
   listUsersQuerySchema,
   listVouchersQuerySchema,
@@ -35,6 +37,7 @@ import {
   resetStaffPasswordBodySchema,
   revokeSessionBodySchema,
   statsSummaryQuerySchema,
+  tetherSessionActionBodySchema,
   updatePackageBodySchema,
   updatePricingBodySchema,
   updateRouterBodySchema,
@@ -238,6 +241,30 @@ export function createAdminRouter({
     requireStaffWrite,
     validate({ params: uuidIdParamsSchema, body: revokeSessionBodySchema }),
     controller.revokeSession,
+  );
+
+  // Hotspot (tethering) detection events & sessions flagged for admin review
+  router.get(
+    '/tether/events',
+    validate({ query: listTetherEventsQuerySchema }),
+    controller.listTetherEvents,
+  );
+  router.get(
+    '/tether/flagged',
+    validate({ query: listFlaggedSessionsQuerySchema }),
+    controller.listFlaggedSessions,
+  );
+  router.post(
+    '/tether/sessions/:id/clear-flag',
+    requireStaffWrite,
+    validate({ params: uuidIdParamsSchema, body: tetherSessionActionBodySchema }),
+    controller.clearSessionReviewFlag,
+  );
+  router.post(
+    '/tether/sessions/:id/resume',
+    requireStaffWrite,
+    validate({ params: uuidIdParamsSchema, body: tetherSessionActionBodySchema }),
+    controller.resumeTetherSession,
   );
 
   // Router diagnostics, router registry & legacy revenue KPIs

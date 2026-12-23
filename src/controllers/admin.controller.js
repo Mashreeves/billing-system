@@ -322,6 +322,41 @@ export function createAdminController(
     res.status(200).json({ data: result.items, meta: result.pagination });
   });
 
+  const listTetherEvents = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listTetherEvents(req.query);
+    res.status(200).json({
+      data: result.items,
+      meta: {
+        ...result.pagination,
+        policy: result.policy,
+        counts: result.counts,
+      },
+    });
+  });
+
+  const listFlaggedSessions = asyncHandler(async (req, res) => {
+    const result = await dashboardService.listFlaggedSessions(req.query);
+    res.status(200).json({ data: result.items, meta: result.pagination });
+  });
+
+  const clearSessionReviewFlag = asyncHandler(async (req, res) => {
+    const result = await dashboardService.clearSessionReviewFlag(req.params.id, {
+      note: req.body?.note ?? null,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
+  const resumeTetherSession = asyncHandler(async (req, res) => {
+    const result = await dashboardService.resumeTetherSuspendedSession(req.params.id, {
+      note: req.body?.note ?? null,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
   return {
     login,
     logout,
@@ -366,5 +401,9 @@ export function createAdminController(
     updateRouter,
     testRouterConnection,
     getStatsSummary,
+    listTetherEvents,
+    listFlaggedSessions,
+    clearSessionReviewFlag,
+    resumeTetherSession,
   };
 }

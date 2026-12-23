@@ -2,8 +2,80 @@ import routeros from 'node-routeros';
 import { config } from '../../config/index.js';
 import { ServiceUnavailableError } from '../../lib/errors.js';
 import { logger } from '../../lib/logger.js';
+import { normalizeMacAddress } from '../../lib/normalizers.js';
 
 const { RouterOSAPI } = routeros;
+
+const TRANSIENT_ERROR_PATTERNS = [
+  /econnreset/i,
+  /econnrefused/i,
+  /etimedout/i,
+  /epipe/i,
+  /ehostunreach/i,
+  /enetunreach/i,
+  /enotfound/i,
+  /timeout/i,
+  /timed out/i,
+  /socket/i,
+  /stream closed/i,
+  /connection closed/i,
+  /cantconnect/i,
+  /not connected/i,
+  /write after end/i,
+  /broken pipe/i,
+];
+
+const PERMANENT_ERROR_PATTERNS = [
+  /invalid user name or password/i,
+  /cannot log in/i,
+  /not enough permissions/i,
+  /no such command/i,
+];
+
+function isRetryableRouterError(error) {
+  const msg = String(error?.message || error || '');
+  const code = String(error?.errno || error?.code || '');
+  if (PERMANENT_ERROR_PATTERNS.some((rx) => rx.test(msg))) {
+    return false;
+  }
+  return TRANSIENT_ERROR_PATTERNS.some((rx) => rx.test(msg) || rx.test(code));
+}
+
+function isAlreadyExistsError(error) {
+  const msg = String(error?.message || error || '');
+  return /already have user|already exists/i.test(msg);
+}
+
+function isNoSuchItemError(error) {
+  const msg = String(error?.message || error || '');
+  return /no such item/i.test(msg);
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+function withTimeout(promise, timeoutMs, label = 'RouterOS API operation') {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return promise;
+  }
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`${label} timed out after ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, timeoutMs);
+    timer.unref?.();
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    clearTimeout(timer);
+  });
+}
 
 /**
  * Convert minutes to native MikroTik RouterOS duration syntax (e.g. 60 -> "1h",
@@ -26,49 +98,196 @@ export function formatRouterOsDuration(durationMinutes) {
 }
 
 /**
+ * Build RouterOSAPI client options, including API-SSL (port 8729) TLS settings.
+ * Exported for unit tests and multi-router diagnostics.
+ */
+export function buildMikrotikClientOptions(routerConfig = config.router) {
+  const useTls = Boolean(routerConfig.tls);
+  const port = Number(routerConfig.port) || (useTls ? 8729 : 8728);
+  const timeout = Math.max(1, Number(routerConfig.timeoutSeconds) || 10);
+
+  return {
+    host: routerConfig.host,
+    port,
+    user: routerConfig.user,
+    password: routerConfig.password,
+    timeout,
+    ...(useTls
+      ? {
+          tls: {
+            rejectUnauthorized: Boolean(routerConfig.tlsRejectUnauthorized),
+            ...(routerConfig.tlsCa ? { ca: routerConfig.tlsCa } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+/**
  * Production MikroTik Hotspot driver backed by node-routeros.
- * Uses short-lived connections per operation so router reboots or idle TCP drops
- * never leave stale half-open API sockets hanging in the Node process.
+ *
+ * Capabilities:
+ *   - Plain API (8728) and API-SSL (8729, tls: true) with configurable TLS validation
+ *   - Serialized connection reuse with automatic idle close and transparent reconnect on drops
+ *   - Bounded retries with exponential backoff for transient socket/timeout errors
+ *   - Strictly idempotent grantAccess / revokeAccess / suspendUser / resumeUser
+ *   - Tethering firewall address-list reader & IP-to-MAC lookup (hotspot active + ARP fallback)
  */
 export function createMikrotikRouter({
   routerConfig = config.router,
   createApiClient = null,
   log = logger,
 } = {}) {
+  // Default to connection reuse in production; preserve per-call open/close when a legacy
+  // unit test injects createApiClient without explicitly enabling reuseConnections.
+  const reuseConnections =
+    routerConfig.reuseConnections !== undefined
+      ? Boolean(routerConfig.reuseConnections)
+      : !createApiClient;
+  const maxRetries = Math.max(0, Math.min(5, Number(routerConfig.maxRetries ?? 2)));
+  const retryDelayMs = Math.max(25, Number(routerConfig.retryDelayMs ?? 500));
+  const poolIdleMs = Math.max(1000, Number(routerConfig.poolIdleMs ?? 60_000));
+  const opTimeoutMs = Math.max(2000, (Number(routerConfig.timeoutSeconds) || 10) * 1000 + 2000);
+  const hotspotServer = routerConfig.hotspotServer || 'all';
+
+  let pooledClient = null;
+  let idleTimer = null;
+  let opQueue = Promise.resolve();
+
   function defaultCreateClient() {
-    return new RouterOSAPI({
-      host: routerConfig.host,
-      port: routerConfig.port,
-      user: routerConfig.user,
-      password: routerConfig.password,
-      timeout: routerConfig.timeoutSeconds,
-      ...(routerConfig.tls ? { tls: {} } : {}),
-    });
+    return new RouterOSAPI(buildMikrotikClientOptions(routerConfig));
   }
 
-  async function withConnection(fn) {
-    const client = (createApiClient || defaultCreateClient)();
-    try {
-      await client.connect();
-      return await fn(client);
-    } catch (error) {
-      log.error(
-        { err: error, host: routerConfig.host, port: routerConfig.port },
-        'MikroTik RouterOS API call failed',
-      );
-      throw new ServiceUnavailableError(
-        `MikroTik router operation failed: ${error.message || 'Router unreachable'}`,
-      );
-    } finally {
-      try {
-        await client.close();
-      } catch {
-        // Ignore close errors on already-dropped sockets.
-      }
+  function clearIdleTimer() {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
     }
   }
 
-  async function findUserByNameOrId(conn, { routerUserId, username }) {
+  async function safeCloseClient(client) {
+    if (!client) return;
+    try {
+      await client.close();
+    } catch {
+      // Ignore close errors on already-dropped sockets.
+    }
+  }
+
+  async function closePooledConnection() {
+    clearIdleTimer();
+    const client = pooledClient;
+    pooledClient = null;
+    await safeCloseClient(client);
+  }
+
+  function scheduleIdleClose() {
+    clearIdleTimer();
+    if (!reuseConnections || !pooledClient) return;
+    idleTimer = setTimeout(() => {
+      closePooledConnection().catch(() => {});
+    }, poolIdleMs);
+    idleTimer.unref?.();
+  }
+
+  function enqueueSerialized(task) {
+    const run = opQueue.then(task, task);
+    opQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async function withConnection(fn, { label = 'MikroTik RouterOS API call' } = {}) {
+    return enqueueSerialized(async () => {
+      let lastError = null;
+
+      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        let client = null;
+        let createdFresh = false;
+
+        try {
+          clearIdleTimer();
+
+          if (reuseConnections && pooledClient) {
+            client = pooledClient;
+          } else {
+            client = (createApiClient || defaultCreateClient)();
+            createdFresh = true;
+            await withTimeout(client.connect(), opTimeoutMs, 'MikroTik connect');
+            if (reuseConnections) {
+              pooledClient = client;
+            }
+          }
+
+          const result = await withTimeout(fn(client), opTimeoutMs, label);
+
+          if (reuseConnections) {
+            scheduleIdleClose();
+          } else {
+            await safeCloseClient(client);
+          }
+
+          return result;
+        } catch (error) {
+          lastError = error;
+
+          if (reuseConnections) {
+            // Drop any broken pooled socket so the next retry or call opens a clean connection.
+            if (pooledClient === client) {
+              pooledClient = null;
+            }
+            await safeCloseClient(client);
+          } else if (client) {
+            await safeCloseClient(client);
+          }
+
+          const canRetry =
+            attempt < maxRetries &&
+            (isRetryableRouterError(error) || (!createdFresh && reuseConnections));
+
+          if (canRetry) {
+            const backoffMs = Math.min(5000, retryDelayMs * 2 ** attempt);
+            log.warn(
+              {
+                attempt: attempt + 1,
+                maxRetries,
+                backoffMs,
+                host: routerConfig.host,
+                port: routerConfig.port,
+                tls: Boolean(routerConfig.tls),
+                reason: error.message,
+              },
+              'Transient MikroTik API error; retrying operation',
+            );
+            await sleep(backoffMs);
+            continue;
+          }
+
+          log.error(
+            {
+              err: error,
+              host: routerConfig.host,
+              port: routerConfig.port,
+              tls: Boolean(routerConfig.tls),
+              attempts: attempt + 1,
+            },
+            'MikroTik RouterOS API call failed',
+          );
+          throw new ServiceUnavailableError(
+            `MikroTik router operation failed: ${error.message || 'Router unreachable'}`,
+          );
+        }
+      }
+
+      throw new ServiceUnavailableError(
+        `MikroTik router operation failed: ${lastError?.message || 'Router unreachable'}`,
+      );
+    });
+  }
+
+  async function findUserByNameOrId(conn, { routerUserId, username, macAddress } = {}) {
     if (routerUserId) {
       const byId = await conn.write('/ip/hotspot/user/print', [`?.id=${routerUserId}`]);
       if (Array.isArray(byId) && byId[0]) return byId[0];
@@ -77,11 +296,15 @@ export function createMikrotikRouter({
       const byName = await conn.write('/ip/hotspot/user/print', [`?name=${username}`]);
       if (Array.isArray(byName) && byName[0]) return byName[0];
     }
+    if (macAddress) {
+      const byMac = await conn.write('/ip/hotspot/user/print', [`?mac-address=${macAddress}`]);
+      if (Array.isArray(byMac) && byMac[0]) return byMac[0];
+    }
     return null;
   }
 
   async function tryActiveLogin(conn, { username, password, ipAddress }) {
-    if (!ipAddress) return false;
+    if (!ipAddress || !username || !password) return false;
     try {
       await conn.write('/ip/hotspot/active/login', [
         `=user=${username}`,
@@ -117,11 +340,19 @@ export function createMikrotikRouter({
       }
     }
 
+    let removedCount = 0;
     for (const activeId of activeById.keys()) {
-      await conn.write('/ip/hotspot/active/remove', [`=.id=${activeId}`]);
+      try {
+        await conn.write('/ip/hotspot/active/remove', [`=.id=${activeId}`]);
+        removedCount += 1;
+      } catch (error) {
+        if (!isNoSuchItemError(error)) {
+          throw error;
+        }
+      }
     }
 
-    return activeById.size;
+    return removedCount;
   }
 
   return {
@@ -138,69 +369,92 @@ export function createMikrotikRouter({
       maxDevices = 1,
       comment = '',
     }) {
-      return withConnection(async (conn) => {
-        const sharedUsers = Math.max(1, Number(maxDevices) || 1);
-        const limitUptime = formatRouterOsDuration(durationMinutes);
+      return withConnection(
+        async (conn) => {
+          const sharedUsers = Math.max(1, Number(maxDevices) || 1);
+          const limitUptime = formatRouterOsDuration(durationMinutes);
 
-        // Enforce package maxDevices (default shared-users=1) on the RouterOS user profile.
-        if (profileName) {
-          const profileRows = await conn.write('/ip/hotspot/user/profile/print', [
-            `?name=${profileName}`,
-          ]);
-          const profile = Array.isArray(profileRows) ? profileRows[0] : null;
-          if (profile?.['.id'] && Number(profile['shared-users'] ?? 0) !== sharedUsers) {
-            await conn.write('/ip/hotspot/user/profile/set', [
-              `=.id=${profile['.id']}`,
-              `=shared-users=${sharedUsers}`,
+          // Enforce package maxDevices (default shared-users=1) on the RouterOS user profile.
+          if (profileName) {
+            const profileRows = await conn.write('/ip/hotspot/user/profile/print', [
+              `?name=${profileName}`,
             ]);
+            const profile = Array.isArray(profileRows) ? profileRows[0] : null;
+            if (profile?.['.id'] && Number(profile['shared-users'] ?? 0) !== sharedUsers) {
+              await conn.write('/ip/hotspot/user/profile/set', [
+                `=.id=${profile['.id']}`,
+                `=shared-users=${sharedUsers}`,
+              ]);
+            }
           }
-        }
 
-        const existing = await findUserByNameOrId(conn, { username });
+          const existing = await findUserByNameOrId(conn, { username });
 
-        const commonAttrs = [
-          `=password=${password}`,
-          `=profile=${profileName}`,
-          `=mac-address=${macAddress}`,
-          `=limit-uptime=${limitUptime}`,
-          '=disabled=no',
-          ...(dataLimitMb ? [`=limit-bytes-total=${dataLimitMb * 1024 * 1024}`] : []),
-          ...(comment ? [`=comment=${comment}`] : []),
-        ];
+          const commonAttrs = [
+            `=password=${password}`,
+            `=profile=${profileName}`,
+            `=mac-address=${macAddress}`,
+            `=limit-uptime=${limitUptime}`,
+            '=disabled=no',
+            ...(dataLimitMb ? [`=limit-bytes-total=${dataLimitMb * 1024 * 1024}`] : []),
+            ...(comment ? [`=comment=${comment}`] : []),
+          ];
 
-        let routerUserId;
+          let routerUserId;
 
-        if (existing) {
-          // Idempotent retry path: update existing user instead of failing with "already have user".
-          routerUserId = existing['.id'];
-          await conn.write('/ip/hotspot/user/set', [`=.id=${routerUserId}`, ...commonAttrs]);
-        } else {
-          const added = await conn.write('/ip/hotspot/user/add', [
-            `=server=${routerConfig.hotspotServer}`,
-            `=name=${username}`,
-            ...commonAttrs,
-          ]);
-          routerUserId = added?.[0]?.ret || null;
+          if (existing) {
+            // Idempotent retry path: update existing user instead of failing with "already have user".
+            routerUserId = existing['.id'];
+            await conn.write('/ip/hotspot/user/set', [`=.id=${routerUserId}`, ...commonAttrs]);
+          } else {
+            try {
+              const added = await conn.write('/ip/hotspot/user/add', [
+                `=server=${hotspotServer}`,
+                `=name=${username}`,
+                ...commonAttrs,
+              ]);
+              routerUserId = added?.[0]?.ret || null;
+            } catch (error) {
+              // Handle retry race where an earlier timed-out attempt actually added the user.
+              if (!isAlreadyExistsError(error)) {
+                throw error;
+              }
+              const raced = await findUserByNameOrId(conn, { username });
+              if (!raced?.['.id']) throw error;
+              routerUserId = raced['.id'];
+              await conn.write('/ip/hotspot/user/set', [`=.id=${routerUserId}`, ...commonAttrs]);
+            }
 
-          if (!routerUserId) {
-            const created = await findUserByNameOrId(conn, { username });
-            routerUserId = created?.['.id'] || null;
+            if (!routerUserId) {
+              const created = await findUserByNameOrId(conn, { username });
+              routerUserId = created?.['.id'] || null;
+            }
           }
-        }
 
-        const loggedInImmediately = await tryActiveLogin(conn, { username, password, ipAddress });
+          const loggedInImmediately = await tryActiveLogin(conn, { username, password, ipAddress });
 
-        log.info(
-          { username, macAddress, profileName, limitUptime, sharedUsers, routerUserId, loggedInImmediately },
-          'Granted MikroTik hotspot access',
-        );
+          log.info(
+            {
+              username,
+              macAddress,
+              profileName,
+              limitUptime,
+              sharedUsers,
+              routerUserId,
+              loggedInImmediately,
+              tls: Boolean(routerConfig.tls),
+            },
+            'Granted MikroTik hotspot access',
+          );
 
-        return {
-          routerUserId,
-          sharedUsers,
-          loggedInImmediately,
-        };
-      });
+          return {
+            routerUserId,
+            sharedUsers,
+            loggedInImmediately,
+          };
+        },
+        { label: 'grantAccess' },
+      );
     },
 
     async updateDeviceBinding({
@@ -211,108 +465,305 @@ export function createMikrotikRouter({
       newMacAddress,
       ipAddress = null,
     }) {
-      return withConnection(async (conn) => {
-        const existing = await findUserByNameOrId(conn, { routerUserId, username });
-        if (!existing) {
-          throw new Error(`Hotspot user ${username} not found on router`);
-        }
+      return withConnection(
+        async (conn) => {
+          const existing = await findUserByNameOrId(conn, { routerUserId, username });
+          if (!existing) {
+            throw new Error(`Hotspot user ${username} not found on router`);
+          }
 
-        // Kick stale active session first so shared-users=1 does not block the reconnecting device.
-        await disconnectActiveEntries(conn, { username, macAddress: oldMacAddress });
+          // Kick stale active session first so shared-users=1 does not block the reconnecting device.
+          await disconnectActiveEntries(conn, { username, macAddress: oldMacAddress });
 
-        // Update only mac-address so RouterOS preserves elapsed uptime and remaining limit-uptime.
-        await conn.write('/ip/hotspot/user/set', [
-          `=.id=${existing['.id']}`,
-          `=mac-address=${newMacAddress}`,
-          '=disabled=no',
-        ]);
+          // Update only mac-address so RouterOS preserves elapsed uptime and remaining limit-uptime.
+          await conn.write('/ip/hotspot/user/set', [
+            `=.id=${existing['.id']}`,
+            `=mac-address=${newMacAddress}`,
+            '=disabled=no',
+          ]);
 
-        const loggedInImmediately = await tryActiveLogin(conn, { username, password, ipAddress });
+          const loggedInImmediately = await tryActiveLogin(conn, { username, password, ipAddress });
 
-        log.info(
-          { username, oldMacAddress, newMacAddress, loggedInImmediately },
-          'Updated MikroTik hotspot device MAC binding',
-        );
+          log.info(
+            { username, oldMacAddress, newMacAddress, loggedInImmediately },
+            'Updated MikroTik hotspot device MAC binding',
+          );
 
-        return {
-          routerUserId: existing['.id'],
-          loggedInImmediately,
-        };
-      });
+          return {
+            routerUserId: existing['.id'],
+            loggedInImmediately,
+          };
+        },
+        { label: 'updateDeviceBinding' },
+      );
     },
 
     async revokeAccess({ routerUserId = null, username, macAddress = null }) {
-      return withConnection(async (conn) => {
-        const disconnectedActiveCount = await disconnectActiveEntries(conn, { username, macAddress });
+      return withConnection(
+        async (conn) => {
+          const disconnectedActiveCount = await disconnectActiveEntries(conn, {
+            username,
+            macAddress,
+          });
 
-        const existing = await findUserByNameOrId(conn, { routerUserId, username });
-        let removedUser = false;
+          const existing = await findUserByNameOrId(conn, { routerUserId, username });
+          let removedUser = false;
 
-        if (existing?.['.id']) {
-          await conn.write('/ip/hotspot/user/remove', [`=.id=${existing['.id']}`]);
-          removedUser = true;
-        }
+          if (existing?.['.id']) {
+            try {
+              await conn.write('/ip/hotspot/user/remove', [`=.id=${existing['.id']}`]);
+              removedUser = true;
+            } catch (error) {
+              if (!isNoSuchItemError(error)) {
+                throw error;
+              }
+            }
+          }
 
-        log.info(
-          { username, macAddress, disconnectedActiveCount, removedUser },
-          'Revoked MikroTik hotspot access',
-        );
+          log.info(
+            { username, macAddress, disconnectedActiveCount, removedUser },
+            'Revoked MikroTik hotspot access',
+          );
 
-        return {
-          disconnectedActiveCount,
-          removedUser,
-        };
-      });
+          return {
+            disconnectedActiveCount,
+            removedUser,
+          };
+        },
+        { label: 'revokeAccess' },
+      );
+    },
+
+    /**
+     * Read IPs currently flagged by MikroTik TTL mangle rules in the configured address-list.
+     */
+    async listSuspectAddresses(addressListName = config.tether.addressListName) {
+      return withConnection(
+        async (conn) => {
+          const rows = await conn.write('/ip/firewall/address-list/print', [
+            `?list=${addressListName}`,
+          ]);
+          return (rows || [])
+            .filter((row) => row?.address && row.disabled !== 'true' && row.disabled !== true)
+            .map((row) => ({
+              id: row['.id'] || null,
+              list: row.list || addressListName,
+              address: String(row.address).trim(),
+              timeout: row.timeout ?? null,
+              creationTime: row['creation-time'] ?? null,
+              comment: row.comment ?? null,
+            }));
+        },
+        { label: 'listSuspectAddresses' },
+      );
+    },
+
+    /**
+     * Resolve a suspect IPv4 address to its device MAC via Hotspot active table first,
+     * falling back to the router ARP table if the client has briefly disconnected.
+     */
+    async lookupMacByIp(ipAddress) {
+      if (!ipAddress) return null;
+      return withConnection(
+        async (conn) => {
+          const activeRows = await conn.write('/ip/hotspot/active/print', [
+            `?address=${ipAddress}`,
+          ]);
+          const activeMatch = Array.isArray(activeRows) ? activeRows[0] : null;
+          if (activeMatch?.['mac-address']) {
+            const mac = normalizeMacAddress(activeMatch['mac-address']);
+            if (mac) {
+              return {
+                ipAddress,
+                macAddress: mac,
+                user: activeMatch.user || null,
+                source: 'hotspot-active',
+              };
+            }
+          }
+
+          const arpRows = await conn.write('/ip/arp/print', [`?address=${ipAddress}`]);
+          const arpMatch = Array.isArray(arpRows) ? arpRows[0] : null;
+          if (arpMatch?.['mac-address']) {
+            const mac = normalizeMacAddress(arpMatch['mac-address']);
+            if (mac) {
+              return {
+                ipAddress,
+                macAddress: mac,
+                user: null,
+                source: 'arp',
+              };
+            }
+          }
+
+          return null;
+        },
+        { label: 'lookupMacByIp' },
+      );
+    },
+
+    /**
+     * Suspend a hotspot user (disabled=yes + kick active session) without removing the user
+     * or losing remaining limit-uptime, so resumeUser can restore access automatically.
+     */
+    async suspendUser({ routerUserId = null, username = null, macAddress = null }) {
+      return withConnection(
+        async (conn) => {
+          const existing = await findUserByNameOrId(conn, { routerUserId, username, macAddress });
+          const resolvedUsername = existing?.name || username;
+
+          if (existing?.['.id']) {
+            await conn.write('/ip/hotspot/user/set', [
+              `=.id=${existing['.id']}`,
+              '=disabled=yes',
+            ]);
+          }
+
+          const disconnectedActiveCount = await disconnectActiveEntries(conn, {
+            username: resolvedUsername,
+            macAddress,
+          });
+
+          log.info(
+            {
+              username: resolvedUsername,
+              macAddress,
+              routerUserId: existing?.['.id'] || routerUserId,
+              disconnectedActiveCount,
+            },
+            'Suspended MikroTik hotspot user (tethering policy)',
+          );
+
+          return {
+            suspended: Boolean(existing?.['.id'] || disconnectedActiveCount > 0),
+            routerUserId: existing?.['.id'] || routerUserId,
+            username: resolvedUsername,
+            disconnectedActiveCount,
+          };
+        },
+        { label: 'suspendUser' },
+      );
+    },
+
+    /**
+     * Re-enable a previously suspended hotspot user (disabled=no) so MAC-based login
+     * reconnects automatically once hotspot sharing stops.
+     */
+    async resumeUser({
+      routerUserId = null,
+      username = null,
+      password = null,
+      macAddress = null,
+      ipAddress = null,
+    }) {
+      return withConnection(
+        async (conn) => {
+          const existing = await findUserByNameOrId(conn, { routerUserId, username, macAddress });
+          if (!existing?.['.id']) {
+            return {
+              resumed: false,
+              notFound: true,
+              routerUserId,
+              username,
+              loggedInImmediately: false,
+            };
+          }
+
+          await conn.write('/ip/hotspot/user/set', [
+            `=.id=${existing['.id']}`,
+            '=disabled=no',
+          ]);
+
+          const loggedInImmediately = await tryActiveLogin(conn, {
+            username: existing.name || username,
+            password,
+            ipAddress,
+          });
+
+          log.info(
+            {
+              username: existing.name || username,
+              macAddress,
+              routerUserId: existing['.id'],
+              loggedInImmediately,
+            },
+            'Resumed MikroTik hotspot user after tether cool-down',
+          );
+
+          return {
+            resumed: true,
+            notFound: false,
+            routerUserId: existing['.id'],
+            username: existing.name || username,
+            loggedInImmediately,
+          };
+        },
+        { label: 'resumeUser' },
+      );
     },
 
     async listActiveSessions() {
-      return withConnection(async (conn) => {
-        const rows = await conn.write('/ip/hotspot/active/print');
-        return (rows || []).map((row) => ({
-          id: row['.id'],
-          user: row.user,
-          address: row.address ?? null,
-          macAddress: row['mac-address'] ?? null,
-          uptime: row.uptime ?? null,
-          sessionTimeLeft: row['session-time-left'] ?? null,
-          bytesIn: Number(row['bytes-in'] ?? 0),
-          bytesOut: Number(row['bytes-out'] ?? 0),
-        }));
-      });
+      return withConnection(
+        async (conn) => {
+          const rows = await conn.write('/ip/hotspot/active/print');
+          return (rows || []).map((row) => ({
+            id: row['.id'],
+            user: row.user,
+            address: row.address ?? null,
+            macAddress: row['mac-address'] ?? null,
+            uptime: row.uptime ?? null,
+            sessionTimeLeft: row['session-time-left'] ?? null,
+            bytesIn: Number(row['bytes-in'] ?? 0),
+            bytesOut: Number(row['bytes-out'] ?? 0),
+          }));
+        },
+        { label: 'listActiveSessions' },
+      );
     },
 
     async listProfiles() {
-      return withConnection(async (conn) => {
-        const rows = await conn.write('/ip/hotspot/user/profile/print');
-        return (rows || []).map((row) => ({
-          id: row['.id'],
-          name: row.name,
-          rateLimit: row['rate-limit'] ?? null,
-          sharedUsers: Number(row['shared-users'] ?? 1),
-          sessionTimeout: row['session-timeout'] ?? null,
-          idleTimeout: row['idle-timeout'] ?? null,
-        }));
-      });
+      return withConnection(
+        async (conn) => {
+          const rows = await conn.write('/ip/hotspot/user/profile/print');
+          return (rows || []).map((row) => ({
+            id: row['.id'],
+            name: row.name,
+            rateLimit: row['rate-limit'] ?? null,
+            sharedUsers: Number(row['shared-users'] ?? 1),
+            sessionTimeout: row['session-timeout'] ?? null,
+            idleTimeout: row['idle-timeout'] ?? null,
+          }));
+        },
+        { label: 'listProfiles' },
+      );
     },
 
     async getStatus() {
       const startedAt = performance.now();
-      return withConnection(async (conn) => {
-        const [identityRows, activeRows, profileRows] = await Promise.all([
-          conn.write('/system/identity/print'),
-          conn.write('/ip/hotspot/active/print'),
-          conn.write('/ip/hotspot/user/profile/print'),
-        ]);
+      return withConnection(
+        async (conn) => {
+          const [identityRows, activeRows, profileRows] = await Promise.all([
+            conn.write('/system/identity/print'),
+            conn.write('/ip/hotspot/active/print'),
+            conn.write('/ip/hotspot/user/profile/print'),
+          ]);
 
-        return {
-          driver: 'mikrotik',
-          connected: true,
-          identity: identityRows?.[0]?.name || 'MikroTik',
-          activeUsersCount: Array.isArray(activeRows) ? activeRows.length : 0,
-          profilesCount: Array.isArray(profileRows) ? profileRows.length : 0,
-          latencyMs: Math.round(performance.now() - startedAt),
-        };
-      });
+          return {
+            driver: 'mikrotik',
+            connected: true,
+            tls: Boolean(routerConfig.tls),
+            identity: identityRows?.[0]?.name || 'MikroTik',
+            activeUsersCount: Array.isArray(activeRows) ? activeRows.length : 0,
+            profilesCount: Array.isArray(profileRows) ? profileRows.length : 0,
+            latencyMs: Math.round(performance.now() - startedAt),
+          };
+        },
+        { label: 'getStatus' },
+      );
+    },
+
+    async close() {
+      await closePooledConnection();
     },
   };
 }

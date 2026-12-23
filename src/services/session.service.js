@@ -16,8 +16,10 @@ import {
   createPricingService,
   pricingService as defaultPricingService,
 } from './pricing.service.js';
-import { routerService } from './router.js';
+import { routerManager, routerService } from './router.js';
 import { maskMacAddress, maskPhoneNumber, smsService } from './sms.js';
+
+const TETHER_NOTICE_TEXT = 'Hotspot sharing detected. Turn it off to reconnect.';
 
 function computeRemainingSeconds(expiresAt, now = new Date()) {
   if (!expiresAt) return null;
@@ -47,6 +49,7 @@ function generateRouterCredentials() {
 }
 
 function formatPublicSession(session, now = new Date(), switchPolicy = null, { showSpeedOnPortal = false } = {}) {
+  const tetherSuspended = Boolean(session.isSuspendedForTether);
   return {
     sessionId: session.id,
     transactionId: session.transactionId,
@@ -57,6 +60,9 @@ function formatPublicSession(session, now = new Date(), switchPolicy = null, { s
     remainingSeconds:
       session.status === 'ACTIVE' ? computeRemainingSeconds(session.expiresAt, now) : null,
     switchCount: session.switchCount ?? 0,
+    tetherSuspended,
+    tetherSuspendedUntil: session.tetherSuspendedUntil || null,
+    tetherMessage: tetherSuspended ? TETHER_NOTICE_TEXT : null,
     ...(switchPolicy ? { switchPolicy } : {}),
     package: session.package
       ? projectPublicPackage(session.package, { showSpeedOnPortal })
@@ -71,6 +77,7 @@ function formatPublicSession(session, now = new Date(), switchPolicy = null, { s
 export function createSessionService({
   prismaClient = prisma,
   router = routerService,
+  manager = null,
   queues = jobQueues,
   realtime = realtimeEvents,
   sms = smsService,
@@ -80,6 +87,15 @@ export function createSessionService({
   mpesaConfig = config.mpesa,
   log = logger,
 } = {}) {
+  const effectiveManager = manager || (router === routerService ? routerManager : null);
+
+  async function resolveSessionRouter(routerId) {
+    if (routerId && effectiveManager?.getRouterById) {
+      return effectiveManager.getRouterById(routerId);
+    }
+    return router;
+  }
+
   const resolvedPricing =
     pricing || (prismaClient === prisma ? defaultPricingService : createPricingService({ prismaClient, log }));
 
@@ -197,9 +213,10 @@ export function createSessionService({
       },
     });
 
+    const targetRouter = await resolveSessionRouter(session.routerId);
     let routerResult;
     try {
-      routerResult = await router.grantAccess({
+      routerResult = await targetRouter.grantAccess({
         username: session.routerUsername,
         password: session.routerPassword,
         macAddress: session.macAddress,
@@ -1066,7 +1083,8 @@ export function createSessionService({
     let routerResult = { routerUserId: session.routerUserId, loggedInImmediately: false };
 
     if (session.status === 'ACTIVE') {
-      routerResult = await router.updateDeviceBinding({
+      const targetRouter = await resolveSessionRouter(session.routerId);
+      routerResult = await targetRouter.updateDeviceBinding({
         routerUserId: session.routerUserId,
         username: session.routerUsername,
         password: session.routerPassword,
@@ -1248,7 +1266,8 @@ export function createSessionService({
     }
 
     const oldMacAddress = session.macAddress;
-    const routerResult = await router.updateDeviceBinding({
+    const targetRouter = await resolveSessionRouter(session.routerId);
+    const routerResult = await targetRouter.updateDeviceBinding({
       routerUserId: session.routerUserId,
       username: session.routerUsername,
       password: session.routerPassword,
@@ -1322,7 +1341,8 @@ export function createSessionService({
       };
     }
 
-    await router.revokeAccess({
+    const targetRouter = await resolveSessionRouter(session.routerId);
+    await targetRouter.revokeAccess({
       routerUserId: session.routerUserId,
       username: session.routerUsername,
       macAddress: session.macAddress,
@@ -1335,6 +1355,9 @@ export function createSessionService({
       data: {
         status: 'REVOKED',
         isOnline: false,
+        isSuspendedForTether: false,
+        tetherSuspendedAt: null,
+        tetherSuspendedUntil: null,
         endedAt,
         ...(cleanReason ? { revokeReason: cleanReason } : {}),
       },
@@ -1384,7 +1407,8 @@ export function createSessionService({
 
     for (const session of expiredSessions) {
       try {
-        await router.revokeAccess({
+        const targetRouter = await resolveSessionRouter(session.routerId);
+        await targetRouter.revokeAccess({
           routerUserId: session.routerUserId,
           username: session.routerUsername,
           macAddress: session.macAddress,
@@ -1403,6 +1427,9 @@ export function createSessionService({
         data: {
           status: 'EXPIRED',
           isOnline: false,
+          isSuspendedForTether: false,
+          tetherSuspendedAt: null,
+          tetherSuspendedUntil: null,
           endedAt: session.expiresAt ?? now,
         },
       });

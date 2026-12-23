@@ -145,6 +145,8 @@ export interface DashboardOverview {
     pendingInPeriod: ChangeMetric;
     expiredSessions: number;
     revokedSessions: number;
+    flaggedForReview?: number;
+    suspendedForTether?: number;
     routersOnline: {
       online: number;
       offline: number;
@@ -186,6 +188,7 @@ export interface DashboardOverview {
     failedProvisioningCount: number;
     offlineRoutersCount: number;
     stuckPendingCount: number;
+    flaggedForReviewCount?: number;
     items: PaidNotConnectedItem[];
   };
   routers: Array<{ id: string; name: string; status: string; driver: string }>;
@@ -257,6 +260,7 @@ export interface NeedsAttentionData {
     failedProvisioning: number;
     offlineRouters: number;
     stuckPending: number;
+    flaggedForReview?: number;
   };
   paidNotConnected: PaidNotConnectedItem[];
   failedProvisioning: PaidNotConnectedItem[];
@@ -594,4 +598,70 @@ export interface StatsSummary {
     expired: number;
     revoked: number;
   };
+}
+
+export type TetherAction =
+  | 'WARNED'
+  | 'SUSPENDED'
+  | 'BLOCKED'
+  | 'RESTORED'
+  | 'FLAGGED_REVIEW'
+  | 'FLAG_CLEARED';
+
+export interface TetherPolicySummary {
+  mode: 'off' | 'warn' | 'suspend' | 'block';
+  monitorIntervalMs: number;
+  addressListName: string;
+  ttlValues: number[];
+  suspendCooldownSeconds: number;
+  strikesBeforeReview: number;
+  countSuspendedTime: boolean;
+  notifySms: boolean;
+}
+
+export interface TetherEventRow {
+  id: string;
+  sessionId: string;
+  routerId: string | null;
+  macAddress: string;
+  ipAddress: string | null;
+  policy: string;
+  action: TetherAction;
+  strikeNumber: number;
+  detectedAt: string;
+  restoredAt: string | null;
+  details: Record<string, unknown> | null;
+  router?: { id: string; name: string } | null;
+  session?: {
+    id: string;
+    status: string;
+    macAddress: string;
+    tetherStrikes: number;
+    isSuspendedForTether: boolean;
+    flaggedForReview: boolean;
+    customer?: { id: string; phone: string } | null;
+    package?: { id: string; code: string; name: string } | null;
+  } | null;
+}
+
+export interface FlaggedSessionRow {
+  id: string;
+  transactionId: string | null;
+  macAddress: string;
+  ipAddress: string | null;
+  routerUsername: string;
+  status: 'PROVISIONING' | 'ACTIVE' | 'EXPIRED' | 'REVOKED';
+  isOnline: boolean;
+  startsAt: string | null;
+  expiresAt: string | null;
+  tetherStrikes: number;
+  isSuspendedForTether: boolean;
+  tetherSuspendedAt: string | null;
+  tetherSuspendedUntil: string | null;
+  flaggedForReview: boolean;
+  flaggedReason: string | null;
+  flaggedAt: string | null;
+  customer?: { id: string; phone: string } | null;
+  package?: { id: string; code: string; name: string } | null;
+  router?: { id: string; name: string } | null;
 }

@@ -454,3 +454,31 @@ export const mpesaDiagnosticsQuerySchema = z
       .transform((v) => v === 'true'),
   })
   .strict();
+
+export const listTetherEventsQuerySchema = z
+  .object({
+    action: z
+      .enum(['WARNED', 'SUSPENDED', 'BLOCKED', 'RESTORED', 'FLAGGED_REVIEW', 'FLAG_CLEARED'])
+      .optional(),
+    macAddress: optionalMac,
+    sessionId: z.string().uuid('sessionId must be a valid UUID').optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
+export const listFlaggedSessionsQuerySchema = z
+  .object({
+    status: z.enum(['PROVISIONING', 'ACTIVE', 'EXPIRED', 'REVOKED']).optional(),
+    search: z.string().trim().max(64).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+
+export const tetherSessionActionBodySchema = z
+  .object({
+    note: z.string().trim().max(300, 'Note must be at most 300 characters').optional(),
+  })
+  .strict();

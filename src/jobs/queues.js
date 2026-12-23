@@ -8,6 +8,7 @@ export const QUEUE_NAMES = Object.freeze({
   PROVISION_SESSION: 'provision-session',
   RECONCILE_SESSIONS: 'reconcile-sessions',
   ROUTER_SYNC: 'router-sync',
+  TETHER_MONITOR: 'tether-monitor',
 });
 
 /**
@@ -37,6 +38,7 @@ let stkQueryQueue = null;
 let provisionSessionQueue = null;
 let reconcileSessionsQueue = null;
 let routerSyncQueue = null;
+let tetherMonitorQueue = null;
 
 export function getAuthorizeSessionQueue() {
   if (!authorizeSessionQueue) {
@@ -129,6 +131,19 @@ export function getRouterSyncQueue() {
     });
   }
   return routerSyncQueue;
+}
+
+export function getTetherMonitorQueue() {
+  if (!tetherMonitorQueue) {
+    tetherMonitorQueue = new Queue(QUEUE_NAMES.TETHER_MONITOR, {
+      connection: buildBullConnectionOptions(),
+      defaultJobOptions: {
+        removeOnComplete: { count: 100 },
+        removeOnFail: { count: 200 },
+      },
+    });
+  }
+  return tetherMonitorQueue;
 }
 
 /**
@@ -234,6 +249,20 @@ export async function ensureRouterSyncSchedule(intervalMs = config.router.syncIn
   );
 }
 
+export async function ensureTetherMonitorSchedule(
+  intervalMs = config.tether.monitorIntervalMs,
+) {
+  const queue = getTetherMonitorQueue();
+  return queue.upsertJobScheduler(
+    'tether-monitor-periodic',
+    { every: intervalMs },
+    {
+      name: 'tether-monitor',
+      data: {},
+    },
+  );
+}
+
 export async function closeQueues() {
   const closers = [];
   for (const q of [
@@ -243,6 +272,7 @@ export async function closeQueues() {
     provisionSessionQueue,
     reconcileSessionsQueue,
     routerSyncQueue,
+    tetherMonitorQueue,
   ]) {
     if (q) closers.push(q.close());
   }
@@ -252,6 +282,7 @@ export async function closeQueues() {
   provisionSessionQueue = null;
   reconcileSessionsQueue = null;
   routerSyncQueue = null;
+  tetherMonitorQueue = null;
   await Promise.allSettled(closers);
 }
 
@@ -262,5 +293,6 @@ export const jobQueues = {
   enqueueProvisionSession,
   ensureReconcileSchedule,
   ensureRouterSyncSchedule,
+  ensureTetherMonitorSchedule,
   closeQueues,
 };

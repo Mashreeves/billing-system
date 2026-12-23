@@ -122,12 +122,39 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
+    MIKROTIK_TLS_REJECT_UNAUTHORIZED: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
     MIKROTIK_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(10),
+    MIKROTIK_REUSE_CONNECTIONS: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+    MIKROTIK_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+    MIKROTIK_RETRY_DELAY_MS: z.coerce.number().int().min(50).max(10_000).default(500),
+    MIKROTIK_POOL_IDLE_MS: z.coerce.number().int().min(5_000).max(600_000).default(60_000),
     MIKROTIK_HOTSPOT_SERVER: z.string().trim().min(1).default('all'),
     RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(120_000),
     ROUTER_SYNC_INTERVAL_MS: z.coerce.number().int().min(5000).max(300_000).default(30_000),
     DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(60).default(8),
     ONLINE_PRESENCE_WINDOW_SECONDS: z.coerce.number().int().min(15).max(600).default(90),
+
+    // Hotspot (tethering) detection & automatic suspend/restore policy (Stage E)
+    TETHER_POLICY: z.enum(['off', 'warn', 'suspend', 'block']).default('suspend'),
+    TETHER_MONITOR_INTERVAL_MS: z.coerce.number().int().min(5000).max(300_000).default(15_000),
+    TETHER_ADDRESS_LIST: z.string().trim().min(1).max(64).default('tether-suspect'),
+    TETHER_TTL_VALUES: z.string().trim().default('63,127'),
+    TETHER_SUSPEND_COOLDOWN_SECONDS: z.coerce.number().int().min(5).max(3600).default(45),
+    TETHER_STRIKES_BEFORE_REVIEW: z.coerce.number().int().min(1).max(50).default(5),
+    TETHER_COUNT_SUSPENDED_TIME: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
+    TETHER_NOTIFY_SMS: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((value) => value === 'true'),
 
     // Admin JWT auth, encryption & httpOnly cookie session
     ENCRYPTION_KEY: optionalNonEmptyString,
@@ -240,6 +267,10 @@ export function loadConfig(rawEnv = process.env) {
     ? env.MPESA_CALLBACK_BASE_URL.replace(/\/+$/, '')
     : '';
 
+  const tetherTtlValues = env.TETHER_TTL_VALUES.split(',')
+    .map((part) => Number.parseInt(part.trim(), 10))
+    .filter((ttl) => Number.isInteger(ttl) && ttl >= 1 && ttl <= 255);
+
   return Object.freeze({
     nodeEnv: env.NODE_ENV,
     isDev: env.NODE_ENV === 'development',
@@ -317,10 +348,25 @@ export function loadConfig(rawEnv = process.env) {
       user: env.MIKROTIK_USER ?? '',
       password: env.MIKROTIK_PASSWORD ?? '',
       tls: env.MIKROTIK_TLS,
+      tlsRejectUnauthorized: env.MIKROTIK_TLS_REJECT_UNAUTHORIZED,
       timeoutSeconds: env.MIKROTIK_TIMEOUT_SECONDS,
+      reuseConnections: env.MIKROTIK_REUSE_CONNECTIONS,
+      maxRetries: env.MIKROTIK_MAX_RETRIES,
+      retryDelayMs: env.MIKROTIK_RETRY_DELAY_MS,
+      poolIdleMs: env.MIKROTIK_POOL_IDLE_MS,
       hotspotServer: env.MIKROTIK_HOTSPOT_SERVER,
       reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
       syncIntervalMs: env.ROUTER_SYNC_INTERVAL_MS,
+    }),
+    tether: Object.freeze({
+      policy: env.TETHER_POLICY,
+      monitorIntervalMs: env.TETHER_MONITOR_INTERVAL_MS,
+      addressListName: env.TETHER_ADDRESS_LIST,
+      ttlValues: Object.freeze(tetherTtlValues.length > 0 ? tetherTtlValues : [63, 127]),
+      suspendCooldownSeconds: env.TETHER_SUSPEND_COOLDOWN_SECONDS,
+      strikesBeforeReview: env.TETHER_STRIKES_BEFORE_REVIEW,
+      countSuspendedTime: env.TETHER_COUNT_SUSPENDED_TIME,
+      notifySms: env.TETHER_NOTIFY_SMS,
     }),
     dashboard: Object.freeze({
       cacheTtlSeconds: env.DASHBOARD_CACHE_TTL_SECONDS,
