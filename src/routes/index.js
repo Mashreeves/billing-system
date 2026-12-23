@@ -81,6 +81,8 @@ export function createRouter(deps = {}) {
       voucherService: deps.voucherService,
       ipRateLimiter: deps.voucherIpRateLimiter,
       macRateLimiter: deps.voucherMacRateLimiter,
+      lostCodeIpLimiter: deps.lostCodeIpRateLimiter,
+      lostCodeTargetLimiter: deps.lostCodeTargetLimiter,
     }),
   );
   router.use(

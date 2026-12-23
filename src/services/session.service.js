@@ -1121,6 +1121,22 @@ export function createSessionService({
       },
     });
 
+    // Keep active post-payment voucher MAC bindings synchronized with the switched device.
+    if (prismaClient.voucher?.updateMany) {
+      await prismaClient.voucher
+        .updateMany({
+          where: {
+            boundSessionId: session.id,
+            source: 'PAYMENT',
+            status: 'ACTIVE',
+          },
+          data: { boundMacAddress: macAddress },
+        })
+        .catch((err) => {
+          log.warn({ err, sessionId: session.id }, 'Failed to sync payment voucher MAC after device switch');
+        });
+    }
+
     if (session.status === 'PROVISIONING') {
       try {
         await provisionSession(session.id);

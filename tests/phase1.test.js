@@ -48,6 +48,7 @@ describe('Phase 1: Config loader', () => {
       MPESA_CALLBACK_BASE_URL: 'https://api.example.com',
       MPESA_CALLBACK_SECRET: 'production-callback-secret-1234',
       JWT_SECRET: 'a-very-long-production-jwt-secret-key-32-chars',
+      VOUCHER_PEPPER: 'a-very-long-production-voucher-pepper-32-chars',
     });
 
     assert.equal(parsed.port, 8080);

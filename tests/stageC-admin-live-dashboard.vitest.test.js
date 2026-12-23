@@ -916,7 +916,8 @@ describe('Stage C: Live Admin Dashboard, Presence Sync, Queues, Vouchers, Encryp
     expect(batchRes.status).toBe(201);
     const batch = (await batchRes.json()).data;
     expect(batch.codes).toHaveLength(3);
-    expect(batch.codes[0]).toMatch(/^WIFI-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(batch.codes[0]).toMatch(/^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/);
+    expect(batch.codes[0]).not.toMatch(/[0O1ILU]/);
 
     // Stored DB records contain ONLY hashes, never plaintext codes
     const storedVouchers = [...fakePrisma._state.vouchers.values()];

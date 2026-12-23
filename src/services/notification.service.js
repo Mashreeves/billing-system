@@ -9,6 +9,7 @@ import {
   redactOtpInMessage,
   renderSmsTemplate,
 } from '../lib/smsTemplates.js';
+import { redactVoucherCodes } from '../lib/voucherCrypto.js';
 import { maskPhoneNumber, smsService } from './sms.js';
 
 export const DEFAULT_NOTIFICATION_SETTINGS = Object.freeze({
@@ -48,7 +49,10 @@ function isCategoryEnabled(settings, category) {
   switch (category) {
     case 'RECEIPT':
       return Boolean(settings.receiptsEnabled);
+    case 'VOUCHER_CODE':
+      return Boolean(settings.receiptsEnabled);
     case 'EXPIRY_REMINDER':
+    case 'SESSION_EXPIRED':
       return Boolean(settings.expiryRemindersEnabled);
     case 'DEVICE_SWITCH_OTP':
       return Boolean(settings.otpEnabled);
@@ -155,7 +159,8 @@ export function createNotificationService({
       provider: sms?.driverName || 'log',
       ...vars,
     });
-    const storedMessage = redactCode ? redactOtpInMessage(message, redactCode) : message;
+    const otpRedacted = redactCode ? redactOtpInMessage(message, redactCode) : message;
+    const storedMessage = redactVoucherCodes(otpRedacted, vars.voucherCode || null);
     const provider = sms?.driverName || 'log';
 
     if (!forceSend && !isCategoryEnabled(settings, category)) {
@@ -279,7 +284,7 @@ export function createNotificationService({
    * Payment receipt SMS sent once per paid transaction after provisioning succeeds.
    * Strictly idempotent (never double-sends on job retries) and never throws.
    */
-  async function sendPaymentReceipt({ transaction, session = null, language = null }) {
+  async function sendPaymentReceipt({ transaction, session = null, voucherCode = null, language = null }) {
     if (!transaction?.phone) {
       return { sent: false, skipped: true, reason: 'missing_phone' };
     }
@@ -312,6 +317,38 @@ export function createNotificationService({
         receipt: transaction.mpesaReceiptNumber || 'CONFIRMED',
         packageName: transaction.package?.name || session?.package?.name || 'WiFi',
         expiresAt: session?.expiresAt || null,
+        ...(voucherCode ? { voucherCode } : {}),
+      },
+    });
+  }
+
+  /**
+   * Sends a post-payment or replacement voucher code via SMS.
+   * Always redacts the code before persisting sms_notifications; never throws.
+   */
+  async function sendVoucherCodeSms({
+    phone,
+    voucherCode,
+    expiresAt = null,
+    isReplacement = false,
+    transactionId = null,
+    sessionId = null,
+    language = null,
+  }) {
+    if (!phone || !voucherCode) {
+      return { sent: false, skipped: true, reason: 'missing_params' };
+    }
+    return sendNotification({
+      category: 'VOUCHER_CODE',
+      to: phone,
+      language,
+      transactionId,
+      sessionId,
+      throwOnFailure: false,
+      vars: {
+        voucherCode,
+        expiresAt,
+        isReplacement,
       },
     });
   }
@@ -576,6 +613,7 @@ export function createNotificationService({
     listNotifications,
     sendNotification,
     sendPaymentReceipt,
+    sendVoucherCodeSms,
     sendExpiryReminder,
     sendDeviceSwitchOtp,
     sendTetherWarning,

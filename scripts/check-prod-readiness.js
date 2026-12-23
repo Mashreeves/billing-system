@@ -98,6 +98,13 @@ export function evaluateProductionReadiness(
     pass('ENCRYPTION_KEY', `Set (${encKey.length} chars)`);
   }
 
+  const voucherPepper = (env.VOUCHER_PEPPER || '').trim();
+  if (voucherPepper.length < 32 || looksPlaceholder(voucherPepper)) {
+    block('VOUCHER_PEPPER', 'Must be a freshly generated 64-hex HMAC pepper (run npm run secrets:generate)');
+  } else {
+    pass('VOUCHER_PEPPER', `Set (${voucherPepper.length} chars)`);
+  }
+
   const cbSecret = (env.MPESA_CALLBACK_SECRET || '').trim();
   if (cbSecret.length < 24 || looksPlaceholder(cbSecret)) {
     block('MPESA_CALLBACK_SECRET', 'Must be a freshly generated random token (>= 24 chars)');

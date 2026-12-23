@@ -10,6 +10,7 @@ export function generateSecrets() {
     JWT_SECRET: crypto.randomBytes(48).toString('hex'),
     MPESA_CALLBACK_SECRET: crypto.randomBytes(32).toString('hex'),
     ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    VOUCHER_PEPPER: crypto.randomBytes(32).toString('hex'),
     SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
   };
 }

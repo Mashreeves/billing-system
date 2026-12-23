@@ -17,6 +17,7 @@ describe('Stage H: Production Deployment Artifacts, Secrets Rotation & Pre-Fligh
     expect(first.JWT_SECRET).toMatch(/^[0-9a-f]{96}$/);
     expect(first.MPESA_CALLBACK_SECRET).toMatch(/^[0-9a-f]{64}$/);
     expect(first.ENCRYPTION_KEY).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.VOUCHER_PEPPER).toMatch(/^[0-9a-f]{64}$/);
     expect(first.SESSION_SECRET).toMatch(/^[0-9a-f]{64}$/);
     expect(first.JWT_SECRET).not.toBe(second.JWT_SECRET);
     expect(first.ENCRYPTION_KEY).not.toBe(second.ENCRYPTION_KEY);
@@ -33,6 +34,7 @@ describe('Stage H: Production Deployment Artifacts, Secrets Rotation & Pre-Fligh
         REDIS_URL: 'redis://localhost:6379',
         JWT_SECRET: 'change_me_short',
         ENCRYPTION_KEY: 'change_me_key',
+        VOUCHER_PEPPER: 'change_me_pepper',
         MPESA_CALLBACK_SECRET: 'short',
         SEED_ADMIN_PASSWORD: 'ChangeMe123!',
         MPESA_ENV: 'production',
@@ -55,6 +57,7 @@ describe('Stage H: Production Deployment Artifacts, Secrets Rotation & Pre-Fligh
     expect(blockerKeys).toContain('DATABASE_URL');
     expect(blockerKeys).toContain('JWT_SECRET');
     expect(blockerKeys).toContain('ENCRYPTION_KEY');
+    expect(blockerKeys).toContain('VOUCHER_PEPPER');
     expect(blockerKeys).toContain('MPESA_CALLBACK_SECRET');
     expect(blockerKeys).toContain('SEED_ADMIN_PASSWORD');
     expect(blockerKeys).toContain('MPESA_SHORTCODE');
@@ -77,6 +80,7 @@ describe('Stage H: Production Deployment Artifacts, Secrets Rotation & Pre-Fligh
         REDIS_URL: 'redis://:StrongRedisPass99@127.0.0.1:6379',
         JWT_SECRET: secrets.JWT_SECRET,
         ENCRYPTION_KEY: secrets.ENCRYPTION_KEY,
+        VOUCHER_PEPPER: secrets.VOUCHER_PEPPER,
         MPESA_CALLBACK_SECRET: secrets.MPESA_CALLBACK_SECRET,
         MPESA_ENV: 'production',
         MPESA_CONSUMER_KEY: 'live_consumer_key_1234567890',

@@ -21,7 +21,7 @@ function sanitizeUrlForLogs(url) {
   if (typeof url !== 'string') return url;
   return url
     .replace(/(\/api\/mpesa\/callback\/)[^/?#]+/i, '$1[REDACTED]')
-    .replace(/([?&]token=)[^&]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:token|code|voucher)=)[^&]+/gi, '$1[REDACTED]');
 }
 
 export function createApp(deps = {}) {

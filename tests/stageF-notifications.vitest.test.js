@@ -349,6 +349,9 @@ describe('Stage F: Notification Flows, Non-Blocking Provisioning, Expiry Reminde
       await prisma.smsNotification.deleteMany({
         where: { transactionId: { in: createdTransactionIds } },
       });
+      await prisma.voucher.deleteMany({
+        where: { transactionId: { in: createdTransactionIds } },
+      });
       await prisma.transaction.deleteMany({ where: { id: { in: createdTransactionIds } } });
     }
     if (customer?.id) {

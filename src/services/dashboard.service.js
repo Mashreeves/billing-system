@@ -21,12 +21,16 @@ import { normalizeEffectiveRole } from '../middleware/auth.js';
 import { realtimeEvents } from '../sockets/index.js';
 import { routerManager, routerService } from './router.js';
 import { sessionService } from './session.service.js';
-import { hashVoucherCode } from './voucher.service.js';
+import {
+  extractVoucherLast4,
+  generateSecureVoucherCode,
+  hashVoucherCode,
+  maskVoucherLast4,
+} from '../lib/voucherCrypto.js';
 
 const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const VOUCHER_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const HEATMAP_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 function toEatDate(date) {
@@ -132,15 +136,6 @@ function isSessionActiveUnexpired(session, nowMs) {
   if (!session || session.status !== 'ACTIVE') return false;
   if (session.expiresAt && new Date(session.expiresAt).getTime() <= nowMs) return false;
   return true;
-}
-
-function generateVoucherCode() {
-  const chars = [];
-  const bytes = crypto.randomBytes(8);
-  for (let i = 0; i < 8; i += 1) {
-    chars.push(VOUCHER_ALPHABET[bytes[i] % VOUCHER_ALPHABET.length]);
-  }
-  return `WIFI-${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}`;
 }
 
 export function createDashboardService({
@@ -1104,7 +1099,8 @@ export function createDashboardService({
     const stuckCutoff = new Date(nowMs - 120_000);
     const txFilter = routerId ? { routerId } : {};
 
-    const [paidRows, stuckPendingRows, offlineRouterRows, flaggedForReviewCount] = await Promise.all([
+    const [paidRows, stuckPendingRows, offlineRouterRows, flaggedForReviewCount, lockoutEvents] =
+      await Promise.all([
       prismaClient.transaction.findMany({
         where: {
           ...txFilter,
@@ -1177,6 +1173,29 @@ export function createDashboardService({
           flaggedForReview: true,
         },
       }),
+      prismaClient.voucherSecurityEvent?.findMany
+        ? prismaClient.voucherSecurityEvent.findMany({
+            where: {
+              eventType: 'LOCKOUT_TRIGGERED',
+              createdAt: { gte: new Date(nowMs - DAY_MS) },
+            },
+            orderBy: { createdAt: 'desc' },
+            take: 50,
+            select: {
+              id: true,
+              eventType: true,
+              scope: true,
+              ipAddress: true,
+              macAddress: true,
+              phone: true,
+              failureCount: true,
+              lockoutSeconds: true,
+              lockoutLevel: true,
+              reason: true,
+              createdAt: true,
+            },
+          })
+        : Promise.resolve([]),
     ]);
 
     const paidNotConnected = paidRows.map((tx) => {
@@ -1229,11 +1248,13 @@ export function createDashboardService({
         offlineRouters: offlineRouterRows.length,
         stuckPending: stuckPending.length,
         flaggedForReview: flaggedForReviewCount,
+        voucherLockouts24h: lockoutEvents.length,
       },
       paidNotConnected,
       failedProvisioning,
       offlineRouters: offlineRouterRows,
       stuckPending,
+      voucherLockoutBursts: lockoutEvents,
     };
   }
 
@@ -1420,25 +1441,32 @@ export function createDashboardService({
     const seenHashes = new Set();
     const recordsToCreate = [];
 
-    while (recordsToCreate.length < quantity) {
-      const code = generateVoucherCode();
+    const maxAttempts = quantity * 10;
+    let attempts = 0;
+    while (recordsToCreate.length < quantity && attempts < maxAttempts) {
+      attempts += 1;
+      const code = generateSecureVoucherCode();
       const codeHash = hashVoucherCode(code);
       if (seenHashes.has(codeHash)) continue;
       seenHashes.add(codeHash);
+      const last4 = extractVoucherLast4(code);
       plainCodes.push(code);
       recordsToCreate.push({
+        source: 'ADMIN_BATCH',
         batchId,
         codeHash,
-        codePrefix: code.slice(0, 9),
+        codePrefix: maskVoucherLast4(last4),
+        codeLast4: last4,
         packageId: pkg.id,
         status: 'UNUSED',
+        issuedAt: now,
         expiresAt: expiresAt ? new Date(expiresAt) : null,
         createdById: admin?.id || null,
       });
     }
 
     if (prismaClient.voucher.createMany) {
-      await prismaClient.voucher.createMany({ data: recordsToCreate });
+      await prismaClient.voucher.createMany({ data: recordsToCreate, skipDuplicates: false });
     } else {
       for (const rec of recordsToCreate) {
         await prismaClient.voucher.create({ data: rec });

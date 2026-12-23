@@ -18,6 +18,11 @@ const optionalJwtSecret = z.preprocess(
   z.string().min(32, 'JWT_SECRET must be at least 32 characters long').optional(),
 );
 
+const optionalVoucherPepper = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().min(32, 'VOUCHER_PEPPER must be at least 32 characters long').optional(),
+);
+
 const optionalUrlString = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.string().trim().url().optional(),
@@ -57,6 +62,17 @@ const envSchema = z
     DEVICE_SWITCH_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(5),
     CALLBACK_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     CALLBACK_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(120),
+
+    // Voucher security (HMAC-SHA256 pepper, rotation support, escalating Redis lockouts)
+    VOUCHER_PEPPER: optionalVoucherPepper,
+    VOUCHER_PEPPER_PREVIOUS: optionalVoucherPepper,
+    VOUCHER_LOCKOUT_MAX_FAILURES: z.coerce.number().int().min(1).max(50).default(5),
+    VOUCHER_LOCKOUT_WINDOW_SECONDS: z.coerce.number().int().min(30).max(86_400).default(600),
+    VOUCHER_LOCKOUT_BASE_SECONDS: z.coerce.number().int().min(10).max(86_400).default(900),
+    VOUCHER_LOCKOUT_MAX_SECONDS: z.coerce.number().int().min(60).max(604_800).default(86_400),
+    VOUCHER_MIN_RESPONSE_MS: z.coerce.number().int().min(0).max(2_000).default(120),
+    VOUCHER_REVEAL_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
+    EXPIRY_GRACE_SECONDS: z.coerce.number().int().min(0).max(3_600).default(0),
 
     // Single-device binding & SMS-verified switch-device policy (R1 / R2)
     DEVICE_SWITCH_MAX_PER_SESSION: z.coerce.number().int().min(0).max(10).default(1),
@@ -187,7 +203,7 @@ const envSchema = z
       .transform((value) => (value === undefined ? undefined : value === 'true')),
   })
   .superRefine((env, ctx) => {
-    // In production, refuse to start without complete M-Pesa and JWT secrets.
+    // In production, refuse to start without complete M-Pesa, JWT, and voucher pepper secrets.
     if (env.NODE_ENV === 'production') {
       const requiredInProd = [
         'MPESA_CONSUMER_KEY',
@@ -195,6 +211,7 @@ const envSchema = z
         'MPESA_PASSKEY',
         'MPESA_CALLBACK_SECRET',
         'JWT_SECRET',
+        'VOUCHER_PEPPER',
       ];
       for (const key of requiredInProd) {
         if (!env[key]) {
@@ -219,6 +236,14 @@ const envSchema = z
           message: 'CORS_ORIGIN cannot be "*" in production when credentials are enabled',
         });
       }
+    }
+
+    if (env.NODE_ENV === 'development' && !env.VOUCHER_PEPPER) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['VOUCHER_PEPPER'],
+        message: 'VOUCHER_PEPPER (>= 32 chars) must be set in .env (generate with npm run secrets:generate)',
+      });
     }
 
     // Fail fast if real MikroTik driver is enabled without connection credentials.
@@ -408,6 +433,21 @@ export function loadConfig(rawEnv = process.env) {
     }),
     security: Object.freeze({
       encryptionKey: env.ENCRYPTION_KEY ?? '',
+    }),
+    vouchers: Object.freeze({
+      pepper:
+        env.VOUCHER_PEPPER ||
+        (env.NODE_ENV === 'test' ? 'test-only-voucher-pepper-secret-32-chars-minimum' : ''),
+      previousPepper: env.VOUCHER_PEPPER_PREVIOUS ?? '',
+      lockoutMaxFailures: env.VOUCHER_LOCKOUT_MAX_FAILURES,
+      lockoutWindowSeconds: env.VOUCHER_LOCKOUT_WINDOW_SECONDS,
+      lockoutBaseSeconds: env.VOUCHER_LOCKOUT_BASE_SECONDS,
+      lockoutMaxSeconds: env.VOUCHER_LOCKOUT_MAX_SECONDS,
+      minResponseMs: env.NODE_ENV === 'test' ? 0 : env.VOUCHER_MIN_RESPONSE_MS,
+      revealTtlSeconds: env.VOUCHER_REVEAL_TTL_SECONDS,
+    }),
+    expiry: Object.freeze({
+      graceSeconds: env.EXPIRY_GRACE_SECONDS,
     }),
     auth: Object.freeze({
       jwtSecret: env.JWT_SECRET ?? '',

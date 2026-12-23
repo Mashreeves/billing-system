@@ -50,6 +50,7 @@ export const stkPushBodySchema = z
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
       .optional(),
+    addTime: z.boolean().optional().default(false),
   })
   .superRefine((data, ctx) => {
     if (!data.mac && !data.macAddress) {
@@ -66,6 +67,7 @@ export const stkPushBodySchema = z
     mac: data.mac || data.macAddress,
     macAddress: data.mac || data.macAddress,
     ipAddress: data.ip || data.ipAddress,
+    addTime: Boolean(data.addTime),
   }));
 
 export const hourlyStkPushBodySchema = z
@@ -84,6 +86,7 @@ export const hourlyStkPushBodySchema = z
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
       .optional(),
+    addTime: z.boolean().optional().default(false),
   })
   .superRefine((data, ctx) => {
     if (!data.mac && !data.macAddress) {
@@ -100,6 +103,7 @@ export const hourlyStkPushBodySchema = z
     mac: data.mac || data.macAddress,
     macAddress: data.mac || data.macAddress,
     ipAddress: data.ip || data.ipAddress,
+    addTime: Boolean(data.addTime),
   }));
 
 export const transactionStatusParamsSchema = z

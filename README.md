@@ -304,7 +304,22 @@ The customer captive portal is served at **`/portal`** (server-rendered English-
 - **`GET /portal/portal.css`**: Operator-themed single CSS stylesheet applying `PORTAL_ACCENT_COLOR` under strict CSP (`style-src 'self'`).
 - **`GET /api/portal/session?mac=<MAC>`**: Returning-customer lookup by normalized MAC address; returns remaining time and active MikroTik hotspot login credentials so returning customers reconnect without paying again.
 - **`GET /api/portal/config`**: Public non-secret branding & timeout configuration (`brandName`, `logoPath`, `accentColor`, `supportPhone`, `stkTimeoutMs`, `vouchersEnabled`).
-- **`POST /api/vouchers/redeem`**: Strictly rate-limited (per-IP & per-MAC via `VOUCHER_RATE_LIMIT_*`) and Zod-validated voucher redemption endpoint backed by SHA-256 hashed `Voucher` records in PostgreSQL (`FOR UPDATE` row lock prevents double redemption) and real router provisioning.
+- **`POST /api/vouchers/redeem`**: Strictly rate-limited (Redis escalating lockout per IP, per MAC, and per phone: 5 failures in 10 min → 15m lockout doubling each escalation) and Zod-validated voucher redemption endpoint for both `ADMIN_BATCH` and `PAYMENT` vouchers. Looks up codes strictly by HMAC-SHA256 hash (`VOUCHER_PEPPER`, with `VOUCHER_PEPPER_PREVIOUS` rotation support), pads response latency (`VOUCHER_MIN_RESPONSE_MS`), and returns a uniform `"Invalid or expired code"` on every failure. Rejects codes in URLs/query strings (POST bodies only).
+- **`POST /api/vouchers/reveal`**: Ephemeral one-time reveal fallback for polling clients after payment completes; consumes and deletes the encrypted Redis buffer so the server never returns the plain code a second time.
+- **`POST /api/vouchers/lost-code/request` & `POST /api/vouchers/lost-code/verify`**: `"Lost your code?"` phone + SMS OTP verification flow that marks prior active `PAYMENT` voucher(s) on the session `REPLACED` (immediately invalidating old codes) and issues a fresh cryptographically random replacement code once.
+
+### Cryptographic Voucher Security & `VOUCHER_PEPPER` Rotation (Stage A)
+- **Format & entropy**: 12 characters (`XXXX-XXXX-XXXX`, e.g. `K7M2-9QXD-4TRH`) generated exclusively via Node's `crypto.randomInt` over the unambiguous 30-character alphabet (`23456789ABCDEFGHJKMNPQRSTVWXYZ`, excluding `0`, `O`, `1`, `I`, `L`, `U` — `~58.9` bits of entropy). Nothing in a code derives from phone, MAC, transaction ID, time, package, or a counter.
+- **Storage & redaction**: Only `HMAC-SHA256(VOUCHER_PEPPER, normalizedCode)` and the last 4 characters (`code_last4` → `••••-••••-4TRH`) are persisted. Plaintext codes are redacted from Pino logs, error responses, and `sms_notifications` storage.
+- **How to rotate `VOUCHER_PEPPER` with zero downtime**:
+  1. Generate a new 64-hex secret with `npm run secrets:generate`.
+  2. Move the current `VOUCHER_PEPPER` value into `VOUCHER_PEPPER_PREVIOUS` in `.env`, and set the new value as `VOUCHER_PEPPER`.
+  3. Restart the server (`npm run dev:stable` / `pm2 reload`). New vouchers are hashed with the new `VOUCHER_PEPPER`, while existing unexpired vouchers hashed under `VOUCHER_PEPPER_PREVIOUS` continue to redeem seamlessly.
+  4. Once all previously issued active vouchers have expired, remove `VOUCHER_PEPPER_PREVIOUS` from `.env` and restart.
+- **Lockout & security settings (`.env`)**:
+  - `VOUCHER_PEPPER` (required ≥ 32 chars in dev & prod), `VOUCHER_PEPPER_PREVIOUS` (optional during rotation)
+  - `VOUCHER_LOCKOUT_MAX_FAILURES=5`, `VOUCHER_LOCKOUT_WINDOW_SECONDS=600`, `VOUCHER_LOCKOUT_BASE_SECONDS=900`, `VOUCHER_LOCKOUT_MAX_SECONDS=86400`
+  - `VOUCHER_MIN_RESPONSE_MS=120`, `VOUCHER_REVEAL_TTL_SECONDS=600`, `EXPIRY_GRACE_SECONDS=0`
 
 ### Operator Branding Configuration (`.env`)
 | Variable | Default | Description |

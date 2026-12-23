@@ -3,9 +3,11 @@ import { ZodError } from 'zod';
 import { config } from '../config/index.js';
 import { AppError, NotFoundError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { redactVoucherCodes } from '../lib/voucherCrypto.js';
 
 export function notFoundHandler(req, _res, next) {
-  next(new NotFoundError(`Route ${req.method} ${req.originalUrl} not found`));
+  const safePath = redactVoucherCodes((req.originalUrl || '').split('?')[0]);
+  next(new NotFoundError(`Route ${req.method} ${safePath} not found`));
 }
 
 /**
@@ -17,16 +19,17 @@ export function errorHandler(err, req, res, _next) {
 
   // 1. Operational application errors
   if (err instanceof AppError) {
+    const safeMessage = redactVoucherCodes(err.message);
     if (err.statusCode >= 500) {
-      reqLogger.error({ err }, err.message);
+      reqLogger.error({ code: err.code, statusCode: err.statusCode }, safeMessage);
     } else {
-      reqLogger.warn({ code: err.code, statusCode: err.statusCode, details: err.details }, err.message);
+      reqLogger.warn({ code: err.code, statusCode: err.statusCode, details: err.details }, safeMessage);
     }
 
     return res.status(err.statusCode).json({
       error: {
         code: err.code,
-        message: err.message,
+        message: safeMessage,
         ...(err.details ? { details: err.details } : {}),
         requestId: req.id,
       },

@@ -6,6 +6,7 @@ import { prisma } from '../lib/prisma.js';
 import { logRedisErrorThrottled } from '../lib/redis.js';
 import { notificationService } from '../services/notification.service.js';
 import { routerManager, routerService } from '../services/router.js';
+import { createVoucherService, voucherService as defaultVoucherService } from '../services/voucher.service.js';
 import { realtimeEvents } from '../sockets/index.js';
 import { buildBullConnectionOptions, QUEUE_NAMES } from './queues.js';
 
@@ -19,28 +20,53 @@ function generateRouterCredentials() {
 /**
  * Idempotent processor for the "authorize-session" BullMQ job.
  * Given a PAID transactionId:
- *   1. Guarantees at most one Session ever exists per PAID transaction.
- *   2. Calls services/router.js (mock router in dev, MikroTik in prod) to grant hotspot access.
- *   3. Sets Session ACTIVE with startsAt and expiresAt from Package.durationMinutes.
- *   4. Emits Socket.IO updates to the room named after transactionId.
+ *   1. Guarantees at most one Session ever exists per PAID transaction — OR if the device
+ *      already has an ACTIVE session ("Add time" purchase), extends that same session.
+ *   2. Calls services/router.js (mock router in dev, MikroTik in prod) to grant/extend access.
+ *   3. Issues AT MOST ONE cryptographically random post-payment Voucher (source = PAYMENT)
+ *      linked uniquely to transactionId (duplicate callbacks/retries never create a second).
+ *   4. Emits Socket.IO session:active ONCE (including the newly issued voucher code) and sends
+ *      a non-blocking receipt SMS containing the code (redacted in sms_notifications storage).
  */
 export function createAuthorizeSessionProcessor({
   prismaClient = prisma,
   router = routerService,
   manager = null,
   notifications = null,
+  vouchers = null,
   realtime = realtimeEvents,
   log = logger,
 } = {}) {
   const effectiveManager = manager || (router === routerService ? routerManager : null);
   const resolvedNotifications =
     notifications || (prismaClient === prisma ? notificationService : null);
+  const resolvedVouchers =
+    vouchers ||
+    (prismaClient === prisma
+      ? defaultVoucherService
+      : prismaClient?.voucher?.create
+        ? createVoucherService({ prismaClient, notifications: resolvedNotifications, log })
+        : null);
 
   async function resolveRouter(routerId) {
     if (routerId && effectiveManager?.getRouterById) {
       return effectiveManager.getRouterById(routerId);
     }
     return router;
+  }
+
+  async function ensurePaymentVoucher(transaction, session) {
+    if (!resolvedVouchers?.issuePaymentVoucherForTransaction) return null;
+    try {
+      return await resolvedVouchers.issuePaymentVoucherForTransaction({ transaction, session });
+    } catch (error) {
+      // Never lose network access if voucher creation hits an unexpected error; log without secrets.
+      log.error(
+        { err: error.message, transactionId: transaction.id, sessionId: session?.id },
+        'Failed to issue post-payment voucher code',
+      );
+      return null;
+    }
   }
 
   return async function processAuthorizeSessionJob(job) {
@@ -67,9 +93,13 @@ export function createAuthorizeSessionProcessor({
     }
 
     let session = transaction.session;
+    const addedDurationMinutes =
+      transaction.requestedDurationMinutes || transaction.package.durationMinutes;
 
-    // Hard idempotency check: if already ACTIVE, EXPIRED, or REVOKED, never grant access twice.
+    // Hard idempotency check: if this transaction already provisioned a session (or already
+    // extended an active session and received a PAYMENT voucher), never grant access twice.
     if (session && session.status !== 'PROVISIONING') {
+      const existingVoucher = await ensurePaymentVoucher(transaction, session);
       log.debug(
         { transactionId, sessionId: session.id, status: session.status },
         'Skipped authorize-session: session already authorized or terminal',
@@ -79,6 +109,167 @@ export function createAuthorizeSessionProcessor({
         skipped: true,
         reason: 'already_authorized',
         session,
+        voucher: existingVoucher?.voucher || null,
+      };
+    }
+
+    // Check if an "Add time" transaction already extended a session and received its unique voucher
+    if (!session && prismaClient.voucher?.findUnique) {
+      const existingTxVoucher = await prismaClient.voucher
+        .findUnique({
+          where: { transactionId: transaction.id },
+          include: { boundSession: true },
+        })
+        .catch(() => null);
+      if (existingTxVoucher && existingTxVoucher.boundSession) {
+        log.debug(
+          { transactionId, voucherId: existingTxVoucher.id },
+          'Skipped authorize-session: add-time transaction already extended session',
+        );
+        return {
+          authorized: false,
+          skipped: true,
+          reason: 'already_authorized',
+          session: existingTxVoucher.boundSession,
+          voucher: existingTxVoucher,
+        };
+      }
+    }
+
+    // "Add time" stacking: if no session is linked to THIS transaction yet, check if the device
+    // already has an ACTIVE session with time remaining and extend THAT same session.
+    const now = new Date();
+    let existingActiveForAddTime = null;
+    if (!session && prismaClient.session?.findFirst) {
+      existingActiveForAddTime = await prismaClient.session
+        .findFirst({
+          where: {
+            macAddress: transaction.macAddress,
+            status: 'ACTIVE',
+            expiresAt: { gt: now },
+          },
+          orderBy: { expiresAt: 'desc' },
+        })
+        .catch(() => null);
+    }
+
+    if (existingActiveForAddTime) {
+      const baseExpiryMs = Math.max(now.getTime(), new Date(existingActiveForAddTime.expiresAt).getTime());
+      const newExpiresAt = new Date(baseExpiryMs + addedDurationMinutes * 60_000);
+      const newTotalDurationMinutes =
+        (existingActiveForAddTime.durationMinutes || 0) + addedDurationMinutes;
+      const effectiveRemainingMinutes = Math.max(
+        1,
+        Math.ceil((newExpiresAt.getTime() - now.getTime()) / 60_000),
+      );
+
+      const targetRouter = await resolveRouter(
+        existingActiveForAddTime.routerId || transaction.routerId,
+      );
+      const routerResult = await targetRouter.grantAccess({
+        username: existingActiveForAddTime.routerUsername,
+        password: existingActiveForAddTime.routerPassword,
+        macAddress: existingActiveForAddTime.macAddress,
+        ipAddress: transaction.ipAddress || existingActiveForAddTime.ipAddress,
+        profileName: existingActiveForAddTime.routerProfileName,
+        durationMinutes: effectiveRemainingMinutes,
+        dataLimitMb: transaction.package?.dataLimitMb ?? null,
+        maxDevices: Math.max(1, Number(transaction.package?.maxDevices ?? 1)),
+        comment: `session:${existingActiveForAddTime.id}|tx:${transaction.id}|add-time`,
+      });
+
+      const extendedSession = await prismaClient.session.update({
+        where: { id: existingActiveForAddTime.id },
+        data: {
+          expiresAt: newExpiresAt,
+          durationMinutes: newTotalDurationMinutes,
+          routerUserId: routerResult.routerUserId ?? existingActiveForAddTime.routerUserId,
+          expiryReminderSentAt: null,
+          provisionError: null,
+        },
+      });
+
+      // Keep existing active vouchers on this session valid until the new extended expiry
+      if (prismaClient.voucher?.updateMany) {
+        await prismaClient.voucher
+          .updateMany({
+            where: {
+              boundSessionId: extendedSession.id,
+              source: 'PAYMENT',
+              status: 'ACTIVE',
+            },
+            data: { expiresAt: newExpiresAt },
+          })
+          .catch(() => {});
+      }
+
+      // Issue a fresh unique PAYMENT voucher for this "Add time" transaction linked to the same session
+      const issuedVoucher = await ensurePaymentVoucher(transaction, extendedSession);
+
+      const remainingSeconds = Math.max(
+        0,
+        Math.floor((newExpiresAt.getTime() - Date.now()) / 1000),
+      );
+
+      realtime.emitSessionActive(transaction.id, {
+        transactionId: transaction.id,
+        sessionId: extendedSession.id,
+        status: 'ACTIVE',
+        extended: true,
+        startsAt: extendedSession.startsAt,
+        expiresAt: newExpiresAt,
+        remainingSeconds,
+        loggedInImmediately: Boolean(routerResult.loggedInImmediately),
+        routerLogin: {
+          username: extendedSession.routerUsername,
+          password: extendedSession.routerPassword,
+        },
+        ...(issuedVoucher?.created
+          ? {
+              voucher: {
+                code: issuedVoucher.plainCode,
+                maskedCode: issuedVoucher.maskedCode,
+                last4: issuedVoucher.last4,
+                expiresAt: newExpiresAt,
+              },
+            }
+          : {}),
+      });
+
+      log.info(
+        {
+          transactionId: transaction.id,
+          sessionId: extendedSession.id,
+          addedDurationMinutes,
+          expiresAt: newExpiresAt,
+          voucherMasked: issuedVoucher?.maskedCode || null,
+        },
+        'Extended active WiFi hotspot session (Add time) and issued payment voucher',
+      );
+
+      if (resolvedNotifications?.sendPaymentReceipt) {
+        await resolvedNotifications
+          .sendPaymentReceipt({
+            transaction,
+            session: extendedSession,
+            voucherCode: issuedVoucher?.created ? issuedVoucher.plainCode : null,
+          })
+          .catch((err) => {
+            log.warn(
+              { err: err.message, transactionId: transaction.id, sessionId: extendedSession.id },
+              'Payment receipt SMS failed after add-time extension (non-blocking)',
+            );
+          });
+      }
+
+      return {
+        authorized: true,
+        skipped: false,
+        extended: true,
+        session: extendedSession,
+        voucher: issuedVoucher?.voucher || null,
+        issuedCode: issuedVoucher?.created ? issuedVoucher.plainCode : null,
+        loggedInImmediately: Boolean(routerResult.loggedInImmediately),
       };
     }
 
@@ -96,8 +287,7 @@ export function createAuthorizeSessionProcessor({
             routerUsername,
             routerPassword,
             routerProfileName: transaction.package.routerProfileName,
-            durationMinutes:
-              transaction.requestedDurationMinutes || transaction.package.durationMinutes,
+            durationMinutes: addedDurationMinutes,
             status: 'PROVISIONING',
           },
         });
@@ -165,6 +355,9 @@ export function createAuthorizeSessionProcessor({
       },
     });
 
+    // Issue exactly ONE post-payment voucher code linked uniquely to transaction.id
+    const issuedVoucher = await ensurePaymentVoucher(transaction, activeSession);
+
     const remainingSeconds = Math.max(
       0,
       Math.floor((expiresAt.getTime() - startsAt.getTime()) / 1000),
@@ -182,6 +375,16 @@ export function createAuthorizeSessionProcessor({
         username: activeSession.routerUsername,
         password: activeSession.routerPassword,
       },
+      ...(issuedVoucher?.created
+        ? {
+            voucher: {
+              code: issuedVoucher.plainCode,
+              maskedCode: issuedVoucher.maskedCode,
+              last4: issuedVoucher.last4,
+              expiresAt,
+            },
+          }
+        : {}),
     });
 
     log.info(
@@ -191,14 +394,20 @@ export function createAuthorizeSessionProcessor({
         macAddress: activeSession.macAddress,
         driver: targetRouter.driverName,
         expiresAt,
+        voucherMasked: issuedVoucher?.maskedCode || null,
       },
       'Authorized WiFi hotspot session',
     );
 
-    // Best-effort payment receipt SMS: strictly non-blocking so SMS errors never affect provisioning.
+    // Best-effort payment receipt SMS (including reconnect code, redacted in sms_notifications):
+    // strictly non-blocking so SMS errors never affect provisioning.
     if (resolvedNotifications?.sendPaymentReceipt) {
       await resolvedNotifications
-        .sendPaymentReceipt({ transaction, session: activeSession })
+        .sendPaymentReceipt({
+          transaction,
+          session: activeSession,
+          voucherCode: issuedVoucher?.created ? issuedVoucher.plainCode : null,
+        })
         .catch((err) => {
           log.warn(
             { err: err.message, transactionId: transaction.id, sessionId: activeSession.id },
@@ -211,6 +420,8 @@ export function createAuthorizeSessionProcessor({
       authorized: true,
       skipped: false,
       session: activeSession,
+      voucher: issuedVoucher?.voucher || null,
+      issuedCode: issuedVoucher?.created ? issuedVoucher.plainCode : null,
       loggedInImmediately: Boolean(routerResult.loggedInImmediately),
     };
   };
@@ -248,14 +459,14 @@ export function startAuthorizeSessionWorker({
     if (isFinalFailure && job?.data?.transactionId) {
       realtime.emitSessionFailed(job.data.transactionId, {
         transactionId: job.data.transactionId,
-        message:
-          'Payment was confirmed, but activating WiFi on the router is delayed. Use Reconnect with your M-Pesa receipt or contact support.',
+        status: 'FAILED',
+        message: 'Payment succeeded, but router activation failed after retries. Please contact support.',
       });
     }
   });
 
-  worker.on('error', (err) => {
-    logRedisErrorThrottled(err, 'authorize-session worker Redis error', log);
+  worker.on('error', (error) => {
+    logRedisErrorThrottled(error, 'authorize-session worker Redis error', log);
   });
 
   return worker;

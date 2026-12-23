@@ -47,15 +47,48 @@ export function renderSmsTemplate(category, language = 'EN', vars = {}) {
       const receipt = vars.receipt || 'CONFIRMED';
       const pkgName = vars.packageName || 'WiFi';
       const expiresText = vars.expiresAt ? formatEatTimeLabel(vars.expiresAt) : '';
+      const codeSnippetEn = vars.voucherCode
+        ? ` Reconnect code: ${vars.voucherCode} (keep safe).`
+        : '';
+      const codeSnippetSw = vars.voucherCode
+        ? ` Msimbo wa kuunganisha: ${vars.voucherCode} (tunza).`
+        : '';
 
       if (lang === 'SW') {
         return expiresText
-          ? `${brand}: Malipo ya KES ${amount} yamepokelewa (Kumb ${receipt}). Kifurushi cha ${pkgName} kinatumika hadi ${expiresText}.`
-          : `${brand}: Malipo ya KES ${amount} yamepokelewa (Kumb ${receipt}). Kifurushi cha ${pkgName} kinaunganishwa sasa.`;
+          ? `${brand}: Malipo ya KES ${amount} yamepokelewa (Kumb ${receipt}). Kifurushi cha ${pkgName} kinatumika hadi ${expiresText}.${codeSnippetSw}`
+          : `${brand}: Malipo ya KES ${amount} yamepokelewa (Kumb ${receipt}). Kifurushi cha ${pkgName} kinaunganishwa sasa.${codeSnippetSw}`;
       }
       return expiresText
-        ? `${brand}: Payment of KES ${amount} received (Ref ${receipt}). Your ${pkgName} WiFi pass is active until ${expiresText}.`
-        : `${brand}: Payment of KES ${amount} received (Ref ${receipt}). Your ${pkgName} WiFi pass is activating now.`;
+        ? `${brand}: Payment of KES ${amount} received (Ref ${receipt}). Your ${pkgName} WiFi pass is active until ${expiresText}.${codeSnippetEn}`
+        : `${brand}: Payment of KES ${amount} received (Ref ${receipt}). Your ${pkgName} WiFi pass is activating now.${codeSnippetEn}`;
+    }
+
+    case 'VOUCHER_CODE': {
+      const code = String(vars.voucherCode || '');
+      const expiresText = vars.expiresAt ? formatEatTimeLabel(vars.expiresAt) : '';
+      const isReplacement = Boolean(vars.isReplacement);
+
+      if (lang === 'SW') {
+        return isReplacement
+          ? `${brand}: Msimbo wako mpya wa WiFi ni ${code}${expiresText ? ` (hadi ${expiresText})` : ''}. Msimbo wa zamani umefutwa.`
+          : `${brand}: Msimbo wako wa WiFi ni ${code}${expiresText ? ` (hadi ${expiresText})` : ''}. Tunza msimbo huu kuunganisha tena.`;
+      }
+      return isReplacement
+        ? `${brand}: Your replacement WiFi code is ${code}${expiresText ? ` (valid until ${expiresText})` : ''}. Your previous code no longer works.`
+        : `${brand}: Your WiFi code is ${code}${expiresText ? ` (valid until ${expiresText})` : ''}. Keep this code to reconnect.`;
+    }
+
+    case 'SESSION_EXPIRED': {
+      const portalUrl = String(vars.portalUrl || '').trim();
+      if (lang === 'SW') {
+        return portalUrl
+          ? `${brand}: Muda wako wa WiFi umeisha. Nunua kifurushi kipya: ${portalUrl}`
+          : `${brand}: Muda wako wa WiFi umeisha. Fungua portal ya WiFi kununua kifurushi kipya.`;
+      }
+      return portalUrl
+        ? `${brand}: Your WiFi time has ended. Buy a new package: ${portalUrl}`
+        : `${brand}: Your WiFi time has ended. Open the WiFi portal to buy a new package.`;
     }
 
     case 'EXPIRY_REMINDER': {

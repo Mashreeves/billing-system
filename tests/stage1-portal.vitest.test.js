@@ -374,20 +374,22 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     });
     expect(badMacRes.status).toBe(400);
 
-    // Expired & cancelled rejected with 409
+    // Expired & cancelled rejected uniformly with 400 "Invalid or expired code" (anti-enumeration)
     const expRes = await fetch(`${baseUrl}/api/vouchers/redeem`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: expiredCode, mac: 'AA:BB:CC:DD:EE:21' }),
     });
-    expect(expRes.status).toBe(409);
+    expect(expRes.status).toBe(400);
+    expect((await expRes.json()).error.message).toBe('Invalid or expired code');
 
     const canRes = await fetch(`${baseUrl}/api/vouchers/redeem`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: cancelledCode, mac: 'AA:BB:CC:DD:EE:22' }),
     });
-    expect(canRes.status).toBe(409);
+    expect(canRes.status).toBe(400);
+    expect((await canRes.json()).error.message).toBe('Invalid or expired code');
 
     // Valid redemption succeeds and activates session on mock router
     const okRes = await fetch(`${baseUrl}/api/vouchers/redeem`, {
@@ -402,13 +404,14 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(okBody.data.routerLogin.username).toMatch(/^wv_/);
     expect(okBody.data.routerLogin.password).toBeTruthy();
 
-    // Replay of the same voucher on a different device fails with 409
+    // Replay of the same voucher on a different device fails uniformly with 400 "Invalid or expired code"
     const replayRes = await fetch(`${baseUrl}/api/vouchers/redeem`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: plainCode, mac: 'AA:BB:CC:DD:EE:24' }),
     });
-    expect(replayRes.status).toBe(409);
+    expect(replayRes.status).toBe(400);
+    expect((await replayRes.json()).error.message).toBe('Invalid or expired code');
 
     // Returning-customer check returns active session + routerLogin without paying
     const retRes = await fetch(`${baseUrl}/api/portal/session?mac=aa-bb-cc-dd-ee-23`);
@@ -429,15 +432,15 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
       const r = await fetch(`${baseUrl}/api/vouchers/redeem`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ code: `BADCODE00${i}`, mac }),
+        body: JSON.stringify({ code: `K7M2-9QXD-4TR${i + 2}`, mac }),
       });
-      expect(r.status).toBe(404);
+      expect([400, 429]).toContain(r.status);
     }
 
     const throttled = await fetch(`${baseUrl}/api/vouchers/redeem`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: 'BADCODE009', mac }),
+      body: JSON.stringify({ code: 'K7M2-9QXD-4TR9', mac }),
     });
     expect(throttled.status).toBe(429);
   });

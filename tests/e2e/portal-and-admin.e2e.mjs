@@ -493,6 +493,7 @@ async function runE2E() {
     if (createdTxId) {
       await testPrisma.smsNotification.deleteMany({ where: { transactionId: createdTxId } });
       await testPrisma.session.deleteMany({ where: { transactionId: createdTxId } });
+      await testPrisma.voucher.deleteMany({ where: { transactionId: createdTxId } });
       await testPrisma.paymentCallback.deleteMany({ where: { transactionId: createdTxId } });
       await testPrisma.transaction.deleteMany({ where: { id: createdTxId } });
     }

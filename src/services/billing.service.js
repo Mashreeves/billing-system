@@ -39,7 +39,7 @@ export function createBillingService({
 } = {}) {
   const resolvedPricing =
     pricing || (prismaClient === prisma ? defaultPricingService : createPricingService({ prismaClient, log }));
-  async function initiatePayment({ packageId, phone, mac, macAddress, ip, ipAddress }) {
+  async function initiatePayment({ packageId, phone, mac, macAddress, ip, ipAddress, addTime = false }) {
     const resolvedMac = mac || macAddress;
     const resolvedIp = ip || ipAddress || null;
 
@@ -75,7 +75,7 @@ export function createBillingService({
       select: { id: true, status: true, expiresAt: true },
     });
 
-    if (existingSession) {
+    if (existingSession && !(addTime && existingSession.status === 'ACTIVE')) {
       throw new ConflictError('This device already has an active or provisioning WiFi session', {
         sessionId: existingSession.id,
         status: existingSession.status,
@@ -169,7 +169,7 @@ export function createBillingService({
    * Server validates integer hours against admin PricingSettings and computes the exact
    * whole-KES price; callback verification still checks the stored Transaction.amountKes.
    */
-  async function initiateHourlyPayment({ hours, phone, mac, macAddress, ip, ipAddress }) {
+  async function initiateHourlyPayment({ hours, phone, mac, macAddress, ip, ipAddress, addTime = false }) {
     const resolvedMac = mac || macAddress;
     const resolvedIp = ip || ipAddress || null;
 
@@ -265,7 +265,7 @@ export function createBillingService({
       select: { id: true, status: true, expiresAt: true },
     });
 
-    if (existingSession) {
+    if (existingSession && !(addTime && existingSession.status === 'ACTIVE')) {
       throw new ConflictError('This device already has an active or provisioning WiFi session', {
         sessionId: existingSession.id,
         status: existingSession.status,
