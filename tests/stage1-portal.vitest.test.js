@@ -293,23 +293,34 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(totalBytes).toBeLessThan(100 * 1024);
   });
 
-  it('rejects XSS/unsafe redirect params, shows missing-MAC banner, and serves English-only portal without Swahili', async () => {
+  it('rejects XSS/unsafe redirect params, shows missing-MAC banner, supports English & Swahili switcher, and has zero accept checkbox', async () => {
     const unsafeRes = await fetch(
       `${baseUrl}/portal/?mac=%3Cscript%3Ealert(1)%3C%2Fscript%3E&link-login-only=javascript%3Aalert(1)&link-orig=data%3Atext%2Fhtml,boom&lang=sw`,
     );
     const html = await unsafeRes.text();
     expect(unsafeRes.status).toBe(200);
-    expect(html).toContain('<html lang="en">');
-    expect(html).toContain('Choose a Package');
-    expect(html).not.toContain('lang-sw');
-    expect(html).not.toContain('i18n.js');
-    expect(html).not.toContain('Chagua Kifurushi');
+    expect(html).toContain('<html lang="sw">');
+    expect(html).toContain('id="lang-en"');
+    expect(html).toContain('id="lang-sw"');
+    expect(html).toContain('Chagua kifurushi');
+    expect(html).not.toContain('terms-checkbox');
+    expect(html).not.toContain('type="checkbox"');
+    expect(html).toContain('id="terms-modal"');
+    expect(html).toContain('id="pay-bar"');
     expect(html).toContain('data-mac=""');
     expect(html).toContain('data-mac-invalid="true"');
     expect(html).toContain('data-link-login=""');
     expect(html).toContain('data-link-orig=""');
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).not.toContain('javascript:alert');
+
+    // Public portal config exposes terms version & bilingual terms text
+    const cfgRes = await fetch(`${baseUrl}/api/portal/config`);
+    const cfgBody = await cfgRes.json();
+    expect(cfgRes.status).toBe(200);
+    expect(cfgBody.data.termsVersion).toBeTruthy();
+    expect(cfgBody.data.termsTextEn).toBeTruthy();
+    expect(cfgBody.data.termsTextSw).toBeTruthy();
   });
 
   it('redeems a real hashed voucher, exposes returning session via GET /api/portal/session, and prevents reuse', async () => {

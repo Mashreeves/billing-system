@@ -103,6 +103,7 @@ export const createPackageBodySchema = z
     uploadSpeedKbps: z.number().int().min(64),
     maxDevices: z.number().int().min(1).max(20).default(1),
     routerProfileName: routerProfileSchema,
+    isPopular: z.boolean().default(false),
     isActive: z.boolean().default(true),
     sortOrder: z.number().int().min(0).default(0),
   })
@@ -121,6 +122,7 @@ export const updatePackageBodySchema = z
     uploadSpeedKbps: z.number().int().min(64).optional(),
     maxDevices: z.number().int().min(1).max(20).optional(),
     routerProfileName: routerProfileSchema.optional(),
+    isPopular: z.boolean().optional(),
     isActive: z.boolean().optional(),
     sortOrder: z.number().int().min(0).optional(),
   })

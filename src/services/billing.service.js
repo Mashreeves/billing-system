@@ -1,3 +1,4 @@
+import { config } from '../config/index.js';
 import {
   AppError,
   ConflictError,
@@ -33,6 +34,7 @@ export function createBillingService({
   queues = jobQueues,
   realtime = realtimeEvents,
   pricing = null,
+  portalConfig = config.portal,
   log = logger,
 } = {}) {
   const resolvedPricing =
@@ -104,6 +106,7 @@ export function createBillingService({
     }
 
     // Create Transaction (PENDING) BEFORE calling Daraja so every outbound request is audited.
+    // Record server-side terms version & acceptance timestamp automatically when payment starts.
     const transaction = await prismaClient.transaction.create({
       data: {
         customerId: customer.id,
@@ -112,6 +115,8 @@ export function createBillingService({
         macAddress: resolvedMac,
         ipAddress: resolvedIp,
         amountKes: pkg.priceKes,
+        termsVersion: portalConfig?.termsVersion || config.portal.termsVersion,
+        termsAcceptedAt: now,
         status: 'PENDING',
       },
     });
@@ -298,6 +303,8 @@ export function createBillingService({
         ipAddress: resolvedIp,
         amountKes,
         requestedDurationMinutes: durationMinutes,
+        termsVersion: portalConfig?.termsVersion || config.portal.termsVersion,
+        termsAcceptedAt: now,
         status: 'PENDING',
       },
     });

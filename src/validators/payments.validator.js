@@ -50,12 +50,6 @@ export const stkPushBodySchema = z
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
       .optional(),
-    acceptedTerms: z
-      .boolean()
-      .refine((v) => v === true, {
-        message: 'You must accept the one-device-per-payment WiFi terms before paying.',
-      })
-      .optional(),
   })
   .superRefine((data, ctx) => {
     if (!data.mac && !data.macAddress) {
@@ -89,12 +83,6 @@ export const hourlyStkPushBodySchema = z
       .string()
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
-      .optional(),
-    acceptedTerms: z
-      .boolean()
-      .refine((v) => v === true, {
-        message: 'You must accept the one-device-per-payment WiFi terms before paying.',
-      })
       .optional(),
   })
   .superRefine((data, ctx) => {

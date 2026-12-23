@@ -655,7 +655,7 @@ describe('Stage 1A & 1B: Portal Speed Toggle, Hourly Pricing, Price History & Cu
       const r = await fetch(`${baseUrl}/api/payments/hourly-stk-push`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ hours: badHours, phone: '0712345678', mac: 'AA:BB:CC:DD:77:01', acceptedTerms: true }),
+        body: JSON.stringify({ hours: badHours, phone: '0712345678', mac: 'AA:BB:CC:DD:77:01' }),
       });
       expect(r.status).toBe(400);
     }
@@ -670,7 +670,6 @@ describe('Stage 1A & 1B: Portal Speed Toggle, Hourly Pricing, Price History & Cu
         phone: '0712345678',
         mac: 'AA:BB:CC:DD:77:02',
         ipAddress: '10.5.50.72',
-        acceptedTerms: true,
       }),
     });
     const initBody = await initRes.json();
@@ -730,7 +729,7 @@ describe('Stage 1A & 1B: Portal Speed Toggle, Hourly Pricing, Price History & Cu
     const disabledRes = await fetch(`${baseUrl}/api/payments/hourly-stk-push`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ hours: 4, phone: '0712345678', mac: 'AA:BB:CC:DD:77:09', acceptedTerms: true }),
+      body: JSON.stringify({ hours: 4, phone: '0712345678', mac: 'AA:BB:CC:DD:77:09' }),
     });
     expect(disabledRes.status).toBe(403);
   });

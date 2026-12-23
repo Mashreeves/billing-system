@@ -740,18 +740,30 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
     ).rejects.toMatchObject({ statusCode: 429, code: 'SWITCH_COOLDOWN_ACTIVE' });
   });
 
-  it('rejects acceptedTerms=false on STK push, enforces recovery rate limiting, and renders R1/R2 portal controls', async () => {
-    const termsRes = await fetch(`${baseUrl}/api/payments/stk-push`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        packageId: PKG_1DEV_ID,
-        phone: '0712345678',
-        mac: 'AA:BB:CC:DD:40:01',
-        acceptedTerms: false,
-      }),
+  it('does not block STK push without a terms checkbox, enforces recovery rate limiting, and renders R1/R2 portal controls without any checkbox', async () => {
+    // Paying must never be blocked by a terms checkbox (acceptedTerms is completely removed from validator)
+    const { stkPushBodySchema, hourlyStkPushBodySchema } = await import('../src/validators/payments.validator.js');
+    const parsedStd = stkPushBodySchema.safeParse({
+      packageId: PKG_1DEV_ID,
+      phone: '0712345678',
+      mac: 'AA:BB:CC:DD:40:01',
     });
-    expect(termsRes.status).toBe(400);
+    expect(parsedStd.success).toBe(true);
+    const parsedEvenFalse = stkPushBodySchema.safeParse({
+      packageId: PKG_1DEV_ID,
+      phone: '0712345678',
+      mac: 'AA:BB:CC:DD:40:01',
+      acceptedTerms: false,
+    });
+    expect(parsedEvenFalse.success).toBe(true);
+    expect(parsedEvenFalse.data).not.toHaveProperty('acceptedTerms');
+
+    const parsedHr = hourlyStkPushBodySchema.safeParse({
+      hours: 2,
+      phone: '0712345678',
+      mac: 'AA:BB:CC:DD:40:01',
+    });
+    expect(parsedHr.success).toBe(true);
 
     // Rate limit on POST /api/portal/recover (max 4 per MAC in this test suite)
     const mac = 'AA:BB:CC:DD:40:99';
@@ -770,12 +782,18 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
     });
     expect(throttled.status).toBe(429);
 
-    // Portal HTML includes terms checkbox, recovery input, switch-device forms, and randomised-MAC guidance
+    // Portal HTML has NO terms checkbox, includes Terms of use modal, sticky pay bar, quiet recovery/voucher links, switch-device forms, and randomised-MAC guidance
     const htmlRes = await fetch(`${baseUrl}/portal/?mac=AA:BB:CC:DD:40:01`);
     const html = await htmlRes.text();
     expect(htmlRes.status).toBe(200);
-    expect(html).toContain('id="terms-checkbox"');
-    expect(html).toContain('one device per payment');
+    expect(html).not.toContain('terms-checkbox');
+    expect(html).not.toContain('type="checkbox"');
+    expect(html).toContain('id="pay-bar"');
+    expect(html).toContain('id="terms-modal"');
+    expect(html).toContain('Terms of use');
+    expect(html).toMatch(/one device per payment/i);
+    expect(html).toContain('id="open-voucher-btn"');
+    expect(html).toContain('id="open-recover-btn"');
     expect(html).toContain('id="recover-identifier-input"');
     expect(html).toContain('id="switch-device-box"');
     expect(html).toContain('Randomised MAC');

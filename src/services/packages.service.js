@@ -16,6 +16,7 @@ const PUBLIC_PACKAGE_SELECT = {
   downloadSpeedKbps: true,
   uploadSpeedKbps: true,
   maxDevices: true,
+  isPopular: true,
 };
 
 export function createPackagesService({

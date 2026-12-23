@@ -84,6 +84,7 @@ model Package {
   uploadSpeedKbps   Int         @map("upload_speed_kbps")
   maxDevices        Int         @default(1) @map("max_devices") // Maps to MikroTik shared-users
   routerProfileName String      @map("router_profile_name") // Exact /ip/hotspot/user/profile name on MikroTik
+  isPopular         Boolean     @default(false) @map("is_popular") // Optional "Popular" badge on customer portal
   isActive          Boolean     @default(true) @map("is_active")
   sortOrder         Int         @default(0) @map("sort_order")
   createdAt         DateTime    @default(now()) @map("created_at")
@@ -131,6 +132,8 @@ model Transaction {
   resultCode               Int?              @map("result_code") // Daraja ResultCode (0 = success)
   resultDesc               String?           @map("result_desc") // Daraja ResultDesc
   attentionNote            String?           @map("attention_note") // Operator resolution note from Needs Attention queue
+  termsVersion             String?           @map("terms_version") // Terms version active when payment started
+  termsAcceptedAt          DateTime?         @map("terms_accepted_at") // Server-side timestamp when checkout started
   paidAt                   DateTime?         @map("paid_at")
   createdAt                DateTime          @default(now()) @map("created_at")
   updatedAt                DateTime          @updatedAt @map("updated_at")

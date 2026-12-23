@@ -106,6 +106,7 @@ export function projectPublicPackage(pkg, { showSpeedOnPortal = false } = {}) {
     durationMinutes: pkg.durationMinutes,
     ...(pkg.dataLimitMb !== undefined ? { dataLimitMb: pkg.dataLimitMb } : {}),
     ...(pkg.maxDevices !== undefined ? { maxDevices: pkg.maxDevices } : {}),
+    ...(pkg.isPopular !== undefined ? { isPopular: Boolean(pkg.isPopular) } : {}),
   };
 
   if (showSpeedOnPortal) {

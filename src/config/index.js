@@ -96,6 +96,23 @@ const envSchema = z
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
       z.string().trim().max(40).optional(),
     ),
+    PORTAL_TERMS_VERSION: z.string().trim().min(1).max(32).default('2026-01'),
+    PORTAL_TERMS_TEXT_EN: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2000)
+      .default(
+        'WiFi access is prepaid via M-Pesa or voucher and is non-refundable once activated. Each payment covers one device unless a multi-device plan is selected. Hotspot sharing or reselling is not permitted and may temporarily suspend access. Session time runs continuously from activation.',
+      ),
+    PORTAL_TERMS_TEXT_SW: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2000)
+      .default(
+        'Huduma ya WiFi hulipwa kabla kwa M-Pesa au vocha na hairudishwi ikishawashwa. Malipo moja ni kwa kifaa kimoja isipokuwa kifurushi cha vifaa vingi. Kugawana intaneti (hotspot) au kuuza tena hakuruhusiwi na kunaweza kusitisha huduma kwa muda. Muda unaendelea kuhesabiwa mara tu unapounganishwa.',
+      ),
 
     // M-Pesa Daraja configuration (sandbox first, live-ready via MPESA_ENV=production)
     MPESA_ENV: z.enum(['sandbox', 'production']).default('sandbox'),
@@ -338,6 +355,9 @@ export function loadConfig(rawEnv = process.env) {
       logoPath: env.PORTAL_LOGO_PATH,
       accentColor: env.PORTAL_ACCENT_COLOR,
       supportPhone: env.PORTAL_SUPPORT_PHONE ?? '',
+      termsVersion: env.PORTAL_TERMS_VERSION,
+      termsTextEn: env.PORTAL_TERMS_TEXT_EN,
+      termsTextSw: env.PORTAL_TERMS_TEXT_SW,
     }),
     mpesa: Object.freeze({
       env: env.MPESA_ENV,

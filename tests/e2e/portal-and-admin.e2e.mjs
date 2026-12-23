@@ -5,8 +5,8 @@
  *
  * Daraja STK Push is stubbed ONLY inside this automated E2E harness so we can
  * verify the full browser experience end-to-end without real M-Pesa charges:
- *   1. Captive Portal flow: open /portal -> verify zero console/CSP errors & no
- *      speed chip -> select package -> enter phone -> accept terms -> click Pay
+ *   1. Captive Portal flow: open /portal -> verify zero console/CSP errors, no
+ *      speed chip & zero accept checkbox -> select package -> enter phone -> click Pay
  *      -> post realistic Daraja callback -> watch Socket.IO switch live UI to
  *      "Welcome back" active session -> reload and verify automatic MAC detection.
  *   2. Admin Dashboard flow: open /admin -> redirect to /admin/login -> login
@@ -328,15 +328,32 @@ async function runE2E() {
       waitUntil: 'networkidle',
     });
 
-    // Wait for packages to render and verify speed chips are hidden by default
+    // Wait for packages to render and verify speed chips are hidden by default & zero checkbox exists
     await portalPage.waitForSelector('.pkg-card');
     const pkgText = await portalPage.locator('#packages-grid').innerText();
     assert.ok(pkgText.includes('KES '), 'Expected package cards with KES prices');
     assert.ok(!/Mbps/i.test(pkgText), 'Expected speed (Mbps) to be hidden on portal by default');
+    assert.equal(await portalPage.locator('input[type="checkbox"]').count(), 0, 'Expected zero accept checkboxes on /portal');
 
-    // Fill phone, accept one-device terms, submit M-Pesa checkout
+    // Sticky pay button stays disabled before a valid phone number is entered
+    assert.equal(await portalPage.locator('#pay-submit-btn').isDisabled(), true, 'Pay button must stay disabled until valid phone entered');
+
+    // Terms modal opens from the terms line and closes cleanly
+    await portalPage.click('#open-terms-btn');
+    await portalPage.waitForSelector('#terms-modal:not([hidden])');
+    await portalPage.click('#terms-ok-btn');
+    await portalPage.waitForSelector('#terms-modal', { state: 'hidden' });
+
+    // Language switcher toggles Swahili and back to English
+    await portalPage.click('#lang-sw');
+    assert.match(await portalPage.locator('#plans-heading').innerText(), /Chagua kifurushi/i);
+    await portalPage.click('#lang-en');
+    assert.match(await portalPage.locator('#plans-heading').innerText(), /Choose a plan/i);
+
+    // Fill phone -> sticky pay button enables immediately with no checkbox -> submit M-Pesa checkout
     await portalPage.fill('#phone-input', e2ePhone);
-    await portalPage.check('#terms-checkbox');
+    assert.equal(await portalPage.locator('#pay-submit-btn').isDisabled(), false, 'Pay button must enable once package + valid phone chosen');
+    assert.match(await portalPage.locator('#pay-submit-btn').innerText(), /Pay KES \d+ with M-Pesa/);
     await portalPage.click('#pay-submit-btn');
 
     // Waiting screen appears ("Check your phone")
@@ -344,11 +361,13 @@ async function runE2E() {
     const waitTitle = await portalPage.locator('#status-title').innerText();
     assert.match(waitTitle, /Check your phone/i);
 
-    // Fetch created PENDING transaction from test DB to match exact amount
+    // Fetch created PENDING transaction from test DB to match exact amount & server-recorded terms acceptance
     const pendingTx = await testPrisma.transaction.findUnique({
       where: { checkoutRequestId: stubCheckoutId },
     });
     assert.ok(pendingTx, 'Expected PENDING transaction in test DB');
+    assert.ok(pendingTx.termsVersion, 'Expected server-side termsVersion recorded on Transaction');
+    assert.ok(pendingTx.termsAcceptedAt, 'Expected server-side termsAcceptedAt recorded on Transaction');
     createdTxId = pendingTx.id;
 
     // Post realistic Daraja success callback (Daraja stubbed in test ONLY)
