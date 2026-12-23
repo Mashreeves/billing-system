@@ -70,6 +70,13 @@ export function createAdminController(
     res.status(200).json({ data: info });
   });
 
+  const getMpesaDiagnostics = asyncHandler(async (req, res) => {
+    const diagnostics = await adminService.getMpesaDiagnostics({
+      probeCallback: Boolean(req.query?.probeCallback),
+    });
+    res.status(200).json({ data: diagnostics });
+  });
+
   const getDashboardOverview = asyncHandler(async (req, res) => {
     const overview = await dashboardService.getOverview(req.query);
     res.status(200).json({ data: overview });
@@ -321,6 +328,7 @@ export function createAdminController(
     getMe,
     changePassword,
     getSystemInfo,
+    getMpesaDiagnostics,
     getDashboardOverview,
     listUsers,
     getUserDetail,

@@ -1,7 +1,12 @@
 import axios from 'axios';
 import { config } from '../config/index.js';
-import { BadRequestError, ServiceUnavailableError } from '../lib/errors.js';
+import { AppError, BadRequestError, ServiceUnavailableError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import {
+  classifyDarajaHttpError,
+  inspectCallbackConfig,
+  isPlaceholderValue,
+} from '../lib/mpesaErrors.js';
 import { formatDarajaTimestamp, parseStkCallback } from '../lib/normalizers.js';
 import { redis } from '../lib/redis.js';
 
@@ -11,12 +16,13 @@ const DARAJA_STILL_PROCESSING_CODE = '500.001.1001';
 /**
  * Isolated M-Pesa Daraja API client behind a small, testable interface.
  * Handles OAuth token caching (in-memory until expiry + optional Redis cache),
- * STK Push initiation, STK Push status queries, and callback payload parsing.
+ * STK Push initiation, STK Push status queries, callback parsing, and secret-free diagnostics.
  * Never logs secrets, passkeys, or full OAuth tokens.
  */
 export function createMpesaService({
   mpesaConfig = config.mpesa,
   httpClient = null,
+  fetchFn = globalThis.fetch,
   cache = redis,
   log = logger,
 } = {}) {
@@ -34,24 +40,124 @@ export function createMpesaService({
   let memoryToken = { value: null, expiresAtMs: 0 };
   let inFlightTokenRequest = null;
 
+  /**
+   * Secret-free completeness audit of all Daraja settings in .env.
+   * Never returns secret values (only status, length, and actionable fix hints).
+   */
+  function validateConfiguration() {
+    const checkSecret = (name, value, { minLength = 1, fix }) => {
+      const trimmed = typeof value === 'string' ? value.trim() : '';
+      if (!trimmed) return { key: name, ok: false, status: 'missing', fix };
+      if (isPlaceholderValue(trimmed)) {
+        return { key: name, ok: false, status: 'placeholder', fix };
+      }
+      if (trimmed.length < minLength) {
+        return { key: name, ok: false, status: 'invalid', fix };
+      }
+      return { key: name, ok: true, status: 'set', length: trimmed.length };
+    };
+
+    const shortcode = (mpesaConfig.shortcode || '').trim();
+    const shortcodeOk = Boolean(shortcode && !isPlaceholderValue(shortcode) && /^\d{5,8}$/.test(shortcode));
+    const callbackCheck = inspectCallbackConfig(mpesaConfig);
+
+    const fields = {
+      MPESA_ENV: { key: 'MPESA_ENV', ok: true, status: 'set', value: mpesaConfig.env },
+      MPESA_TRANSACTION_TYPE: {
+        key: 'MPESA_TRANSACTION_TYPE',
+        ok: true,
+        status: 'set',
+        value: mpesaConfig.transactionType,
+      },
+      MPESA_CONSUMER_KEY: checkSecret('MPESA_CONSUMER_KEY', mpesaConfig.consumerKey, {
+        fix: 'Copy Consumer Key from your Safaricom Daraja app (developer.safaricom.co.ke).',
+      }),
+      MPESA_CONSUMER_SECRET: checkSecret('MPESA_CONSUMER_SECRET', mpesaConfig.consumerSecret, {
+        fix: 'Copy Consumer Secret from your Safaricom Daraja app (developer.safaricom.co.ke).',
+      }),
+      MPESA_SHORTCODE: shortcodeOk
+        ? { key: 'MPESA_SHORTCODE', ok: true, status: 'set', value: shortcode }
+        : {
+            key: 'MPESA_SHORTCODE',
+            ok: false,
+            status: shortcode ? 'invalid' : 'missing',
+            fix: 'Set MPESA_SHORTCODE (sandbox PayBill is 174379).',
+          },
+      MPESA_PASSKEY: checkSecret('MPESA_PASSKEY', mpesaConfig.passkey, {
+        fix: 'Copy the Lipa Na M-Pesa Online Passkey from developer.safaricom.co.ke -> APIs -> M-Pesa Express -> Simulate.',
+      }),
+      MPESA_CALLBACK_BASE_URL: callbackCheck.ok
+        ? { key: 'MPESA_CALLBACK_BASE_URL', ok: true, status: 'set', value: callbackCheck.origin }
+        : {
+            key: 'MPESA_CALLBACK_BASE_URL',
+            ok: false,
+            status: callbackCheck.status,
+            fix: callbackCheck.message,
+          },
+      MPESA_CALLBACK_SECRET: checkSecret('MPESA_CALLBACK_SECRET', mpesaConfig.callbackSecret, {
+        minLength: 16,
+        fix: 'Generate a random 32+ char hex secret (node -e "console.log(require(\'crypto\').randomBytes(24).toString(\'hex\'))").',
+      }),
+    };
+
+    const missingOrInvalid = Object.values(fields)
+      .filter((f) => !f.ok)
+      .map((f) => ({ key: f.key, status: f.status, fix: f.fix }));
+
+    const readyForOAuth = Boolean(fields.MPESA_CONSUMER_KEY.ok && fields.MPESA_CONSUMER_SECRET.ok);
+    const readyForStkPush = missingOrInvalid.length === 0;
+
+    return {
+      env: mpesaConfig.env,
+      baseUrl: mpesaConfig.baseUrl,
+      readyForOAuth,
+      readyForStkPush,
+      fields,
+      missingOrInvalid,
+    };
+  }
+
   function isConfigured() {
     const hasCallbackTarget = Boolean(
       (mpesaConfig.callbackBaseUrl && mpesaConfig.callbackSecret) || mpesaConfig.callbackUrl,
     );
     return Boolean(
       mpesaConfig.consumerKey &&
+        !isPlaceholderValue(mpesaConfig.consumerKey) &&
         mpesaConfig.consumerSecret &&
+        !isPlaceholderValue(mpesaConfig.consumerSecret) &&
         mpesaConfig.shortcode &&
+        !isPlaceholderValue(mpesaConfig.shortcode) &&
         mpesaConfig.passkey &&
+        !isPlaceholderValue(mpesaConfig.passkey) &&
         hasCallbackTarget,
     );
   }
 
-  function assertConfigured() {
+  function assertConfigured({ requirePublicCallback = false } = {}) {
     if (!isConfigured()) {
-      throw new ServiceUnavailableError(
-        'M-Pesa Daraja credentials are not configured. Set MPESA_* variables in .env.',
+      const audit = validateConfiguration();
+      const missingKeys = audit.missingOrInvalid.map((m) => m.key).join(', ');
+      throw new AppError(
+        missingKeys
+          ? `M-Pesa Daraja is not fully configured. Missing or placeholder settings in .env: ${missingKeys}. Run "npm run mpesa:check" for exact setup steps.`
+          : 'M-Pesa Daraja credentials are not configured. Set MPESA_* variables in .env.',
+        {
+          statusCode: 503,
+          code: 'MPESA_NOT_CONFIGURED',
+          details: { missing: audit.missingOrInvalid.map((m) => m.key) },
+        },
       );
+    }
+
+    if (requirePublicCallback) {
+      const cb = inspectCallbackConfig(mpesaConfig);
+      if (!cb.ok) {
+        throw new AppError(cb.message, {
+          statusCode: 503,
+          code: cb.code || 'MPESA_CALLBACK_UNREACHABLE',
+        });
+      }
     }
   }
 
@@ -148,7 +254,7 @@ export function createMpesaService({
       await writeCachedToken(token, Number.isFinite(expiresIn) ? expiresIn : 3599);
       return token;
     } catch (error) {
-      if (error instanceof ServiceUnavailableError) {
+      if (error instanceof AppError) {
         throw error;
       }
       log.error(
@@ -158,12 +264,23 @@ export function createMpesaService({
         },
         'Failed to obtain M-Pesa Daraja OAuth token',
       );
-      throw new ServiceUnavailableError('Unable to authenticate with M-Pesa gateway');
+      throw classifyDarajaHttpError(error, { stage: 'oauth', env: mpesaConfig.env });
     }
   }
 
   async function getAccessToken({ forceRefresh = false } = {}) {
-    assertConfigured();
+    const hasOAuthCreds = Boolean(
+      mpesaConfig.consumerKey &&
+        !isPlaceholderValue(mpesaConfig.consumerKey) &&
+        mpesaConfig.consumerSecret &&
+        !isPlaceholderValue(mpesaConfig.consumerSecret),
+    );
+    if (!hasOAuthCreds) {
+      throw new AppError(
+        'M-Pesa OAuth credentials are missing. Set MPESA_CONSUMER_KEY and MPESA_CONSUMER_SECRET in .env.',
+        { statusCode: 503, code: 'MPESA_NOT_CONFIGURED' },
+      );
+    }
 
     if (!forceRefresh) {
       const cached = await readCachedToken();
@@ -180,6 +297,117 @@ export function createMpesaService({
     }
 
     return inFlightTokenRequest;
+  }
+
+  /**
+   * Non-destructive diagnostics check: validates .env completeness, requests an OAuth token
+   * without ever exposing it, and optionally probes ${MPESA_CALLBACK_BASE_URL}/health to verify
+   * that Safaricom can reach the callback tunnel (e.g. ngrok).
+   */
+  async function runDiagnostics({ checkCallbackReachability = true } = {}) {
+    const configAudit = validateConfiguration();
+
+    let oauth = {
+      attempted: false,
+      ok: false,
+      latencyMs: null,
+      code: null,
+      message: 'Skipped because MPESA_CONSUMER_KEY or MPESA_CONSUMER_SECRET is missing.',
+    };
+
+    if (configAudit.readyForOAuth) {
+      const startedAt = Date.now();
+      try {
+        const token = await getAccessToken({ forceRefresh: true });
+        oauth = {
+          attempted: true,
+          ok: true,
+          latencyMs: Date.now() - startedAt,
+          tokenObtained: true,
+          tokenLength: typeof token === 'string' ? token.length : 0,
+          code: null,
+          message: `Daraja ${mpesaConfig.env} OAuth token obtained successfully (token value redacted).`,
+        };
+      } catch (error) {
+        oauth = {
+          attempted: true,
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          tokenObtained: false,
+          code: error.code || 'MPESA_OAUTH_FAILED',
+          message: error.message || 'Unable to obtain Daraja OAuth token.',
+        };
+      }
+    }
+
+    const cbCheck = inspectCallbackConfig(mpesaConfig);
+    let callbackReachability = {
+      attempted: false,
+      ok: false,
+      statusCode: null,
+      latencyMs: null,
+      code: cbCheck.ok ? null : cbCheck.code,
+      message: cbCheck.ok
+        ? 'Callback URL format is valid HTTPS (reachability probe not requested).'
+        : cbCheck.message,
+    };
+
+    if (checkCallbackReachability && cbCheck.ok && typeof fetchFn === 'function') {
+      const probeUrl = `${cbCheck.origin}/health`;
+      const startedAt = Date.now();
+      try {
+        const resp = await fetchFn(probeUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'ngrok-skip-browser-warning': 'true',
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        const latencyMs = Date.now() - startedAt;
+        if (resp.ok) {
+          callbackReachability = {
+            attempted: true,
+            ok: true,
+            statusCode: resp.status,
+            latencyMs,
+            code: null,
+            message: `Public callback tunnel ${cbCheck.origin}/health responded HTTP ${resp.status} in ${latencyMs}ms.`,
+          };
+        } else {
+          callbackReachability = {
+            attempted: true,
+            ok: false,
+            statusCode: resp.status,
+            latencyMs,
+            code: 'MPESA_CALLBACK_UNREACHABLE',
+            message: `Public callback tunnel ${probeUrl} returned HTTP ${resp.status}. Confirm ngrok is forwarding to port ${config.port} and your server is running.`,
+          };
+        }
+      } catch (error) {
+        callbackReachability = {
+          attempted: true,
+          ok: false,
+          statusCode: null,
+          latencyMs: Date.now() - startedAt,
+          code: 'MPESA_CALLBACK_UNREACHABLE',
+          message: `Cannot reach ${probeUrl} (${error.message}). Start ngrok ("ngrok http ${config.port}"), update MPESA_CALLBACK_BASE_URL in .env, and restart the server.`,
+        };
+      }
+    }
+
+    return {
+      env: mpesaConfig.env,
+      baseUrl: mpesaConfig.baseUrl,
+      overallReady: Boolean(
+        configAudit.readyForStkPush &&
+          oauth.ok &&
+          (!checkCallbackReachability || callbackReachability.ok),
+      ),
+      config: configAudit,
+      oauth,
+      callbackReachability,
+    };
   }
 
   async function postWithTokenRetry(path, payload) {
@@ -201,7 +429,7 @@ export function createMpesaService({
   }
 
   async function initiateStkPush({ phone, amountKes, accountReference, transactionDesc }) {
-    assertConfigured();
+    assertConfigured({ requirePublicCallback: true });
 
     if (!Number.isInteger(amountKes) || amountKes < 1) {
       throw new BadRequestError('M-Pesa STK Push amount must be a positive integer in KES');
@@ -253,7 +481,7 @@ export function createMpesaService({
         customerMessage: data.CustomerMessage || 'Please enter your M-Pesa PIN on your phone.',
       };
     } catch (error) {
-      if (error instanceof ServiceUnavailableError || error instanceof BadRequestError) {
+      if (error instanceof AppError) {
         throw error;
       }
 
@@ -271,14 +499,12 @@ export function createMpesaService({
         'M-Pesa STK Push request failed',
       );
 
-      throw new ServiceUnavailableError(
-        `M-Pesa STK Push failed: ${darajaMessage || 'Gateway unavailable'}`,
-      );
+      throw classifyDarajaHttpError(error, { stage: 'stk_push', env: mpesaConfig.env });
     }
   }
 
   async function queryStkStatus({ checkoutRequestId }) {
-    assertConfigured();
+    assertConfigured({ requirePublicCallback: false });
 
     const timestamp = formatDarajaTimestamp();
     const password = buildStkPassword(timestamp);
@@ -337,14 +563,14 @@ export function createMpesaService({
         'M-Pesa STK Query request failed',
       );
 
-      throw new ServiceUnavailableError(
-        `M-Pesa STK Query failed: ${errorData?.errorMessage || error.message}`,
-      );
+      throw classifyDarajaHttpError(error, { stage: 'stk_query', env: mpesaConfig.env });
     }
   }
 
   return {
     isConfigured,
+    validateConfiguration,
+    runDiagnostics,
     getAccessToken,
     initiateStkPush,
     queryStkStatus,

@@ -114,6 +114,7 @@ All admin endpoints accept either the `wifi_admin_session` `httpOnly` cookie (us
 | `GET` | `/api/admin/auth/me` | Any active admin | Current admin profile, `effectiveRole` (`OWNER`/`STAFF`/`VIEWER`), `mustChangePassword`, `sessionExpiresAt`, `csrfToken` |
 | `POST` | `/api/admin/auth/change-password` | Any active admin (rate-limited) | Rotate password (enforces min 10 chars, upper, lower, digit, symbol) |
 | `GET` | `/api/admin/system/info` | `OWNER` (`SUPER_ADMIN`) | Read-only runtime posture & admin counts (zero secrets) |
+| `GET` | `/api/admin/mpesa/diagnostics` | `OWNER` (`SUPER_ADMIN`) | Secret-free Daraja configuration check, live OAuth token verification, and optional callback reachability probe (`?probeCallback=true`) |
 | `GET` | `/api/admin/pricing` | Any active admin | Read portal speed toggle (`showSpeedOnPortal`), hourly pricing settings, package pricing modes, and `PriceHistory` |
 | `POST` | `/api/admin/pricing/preview` | Any active admin | Compute live package & hourly price previews without writing to the database |
 | `PUT` | `/api/admin/pricing` | `OWNER` (`SUPER_ADMIN`) | Save pricing settings & package pricing modes/discounts; writes `PriceHistory` and `AdminAuditLog` |
@@ -174,110 +175,103 @@ socket.on('admin:metrics:updated', (data) => console.log('Live refresh:', data))
 
 ---
 
-## Testing with M-Pesa Daraja Sandbox & ngrok
+## Testing Real M-Pesa (Daraja Sandbox) with ngrok (Stage D)
 
-### 1. Get Safaricom Daraja Sandbox Credentials
-1. Sign in at [developer.safaricom.co.ke](https://developer.safaricom.co.ke/), create a Sandbox App with **Lipa Na M-Pesa Sandbox** enabled, and copy your **Consumer Key** and **Consumer Secret**.
-2. Open **APIs → M-Pesa Express (STK Push) → Simulate** to copy the sandbox **Passkey** for shortcode `174379`.
+### 1. Complete Your Daraja Sandbox Credentials in `.env`
+1. Sign in at [developer.safaricom.co.ke](https://developer.safaricom.co.ke/), open **My Apps**, and create (or select) a Sandbox App with **Lipa Na M-Pesa Sandbox** enabled.
+2. Copy **Consumer Key** → `MPESA_CONSUMER_KEY` and **Consumer Secret** → `MPESA_CONSUMER_SECRET`.
+3. Open **APIs → M-Pesa Express (STK Push) → Simulate** to copy the sandbox **Passkey** → `MPESA_PASSKEY` (sandbox shortcode is `MPESA_SHORTCODE=174379`).
+4. Ensure `MPESA_CALLBACK_SECRET` is a random string (min 16 chars; generate with `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`).
 
-### 2. Expose Your Local API with `ngrok`
-Safaricom needs a public HTTPS endpoint to deliver asynchronous callbacks:
+### 2. Start `ngrok` and Set `MPESA_CALLBACK_BASE_URL`
+Safaricom requires a public **HTTPS** endpoint to deliver asynchronous callbacks (localhost or plain `http://` URLs are rejected).
 
-```bash
-ngrok http 3000
+1. One-time ngrok auth (if not done yet):
+   ```powershell
+   ngrok config add-authtoken <YOUR_NGROK_AUTHTOKEN>
+   ```
+2. Start the tunnel in a dedicated PowerShell terminal:
+   ```powershell
+   ngrok http 3000
+   ```
+3. Copy the **`https://....ngrok-free.app`** forwarding URL shown by ngrok into `.env`:
+   ```env
+   MPESA_ENV=sandbox
+   MPESA_CONSUMER_KEY=<your-sandbox-consumer-key>
+   MPESA_CONSUMER_SECRET=<your-sandbox-consumer-secret>
+   MPESA_SHORTCODE=174379
+   MPESA_PASSKEY=<your-sandbox-passkey>
+   MPESA_CALLBACK_BASE_URL=https://<your-active-id>.ngrok-free.app
+   MPESA_CALLBACK_SECRET=<your-random-secret>
+   ROUTER_DRIVER=mock
+   ```
+   The backend sends `${MPESA_CALLBACK_BASE_URL}/api/mpesa/callback/${MPESA_CALLBACK_SECRET}` as `CallBackURL` to Daraja.
+
+### 3. Restart the Server & Run Diagnostics (`npm run mpesa:check`)
+Because `.env` is read at startup, restart your local server whenever `MPESA_CALLBACK_BASE_URL` or credentials change:
+
+```powershell
+.\scripts\start-redis.ps1
+npm run dev:stable
 ```
 
-Copy the HTTPS forwarding URL (e.g., `https://a1b2-102-0-0-1.ngrok-free.app`) into `.env` along with a long random callback secret (generate one via `node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"`):
+In a second terminal, run the secret-free Daraja diagnostics command:
 
-```env
-MPESA_ENV=sandbox
-MPESA_CONSUMER_KEY=<your-sandbox-consumer-key>
-MPESA_CONSUMER_SECRET=<your-sandbox-consumer-secret>
-MPESA_SHORTCODE=174379
-MPESA_PASSKEY=<your-sandbox-passkey>
-MPESA_CALLBACK_BASE_URL=https://a1b2-102-0-0-1.ngrok-free.app
-MPESA_CALLBACK_SECRET=<your-long-random-secret>
-ROUTER_DRIVER=mock
+```powershell
+npm run mpesa:check
 ```
 
-The backend automatically sends `${MPESA_CALLBACK_BASE_URL}/api/mpesa/callback/${MPESA_CALLBACK_SECRET}` as `CallBackURL` to Daraja.
+`npm run mpesa:check` validates every required `MPESA_*` variable, requests a fresh Daraja OAuth token **without ever printing or exposing it**, and probes `${MPESA_CALLBACK_BASE_URL}/health` to verify your ngrok tunnel reaches your running Express server. (Use `node scripts/check-mpesa.js --skip-callback` to test `.env` + OAuth before starting the local server.)
 
-### 3. Trigger an STK Push
+### 4. Make a Real Sandbox STK Push & Watch `PENDING → PAID → ACTIVE`
+1. Open the captive portal in a browser with a test MAC:
+   `http://localhost:3000/portal/?mac=AA:BB:CC:DD:EE:01&ip=10.5.50.10`
+2. Pick a package (e.g., `1 Hour Express`), enter your Safaricom phone number (e.g., `07XXXXXXXX`), accept the terms, and click **Pay with M-Pesa**.
+   - Alternatively, send a direct request with `curl.exe` after grabbing a `packageId` from `curl.exe -s http://localhost:3000/api/packages`:
+     ```powershell
+     curl.exe -X POST http://localhost:3000/api/payments/stk-push `
+       -H "Content-Type: application/json" `
+       -d '{"packageId":"<PACKAGE_UUID>","phone":"0712345678","mac":"AA:BB:CC:DD:EE:01","acceptedTerms":true}'
+     ```
+3. **Watch the live lifecycle**:
+   - The portal immediately moves to **Check your phone** (`Transaction.status = PENDING`) with a live countdown and Socket.IO subscription.
+   - Enter your M-Pesa PIN on the Safaricom STK Push prompt on your handset.
+   - Safaricom POSTs the callback to `${MPESA_CALLBACK_BASE_URL}/api/mpesa/callback/<secret>` (visible in ngrok's live inspector at `http://127.0.0.1:4040`).
+   - The backend archives the raw payload in `payment_callbacks`, marks `Transaction = PAID`, runs the BullMQ `authorize-session` job on the mock router, sets `Session = ACTIVE`, and pushes live Socket.IO updates so the portal switches to **Welcome back!** with the countdown.
+   - Open `http://localhost:3000/admin/transactions` and click **Inspect** on the transaction to verify the stored M-Pesa receipt and raw Safaricom callback history.
 
-First list packages (`GET /api/packages`) to grab a `packageId` (e.g., `1DAY` = `KES 50`), then initiate checkout:
+### 5. Clear Daraja Failure Modes & Handling
+| Failure Scenario | Daraja Signal / ResultCode | How the System Responds |
+| --- | --- | --- |
+| **Wrong credentials** | HTTP `400`/`401`/`403` on OAuth, or `Invalid Credentials` / `Invalid Passkey` / `404.001.03` | Returns `503 MPESA_INVALID_CREDENTIALS` with clear `.env` field guidance (never logs secrets); flagged immediately by `npm run mpesa:check` |
+| **Unreachable callback** | Missing / placeholder / `http://` / `localhost` `MPESA_CALLBACK_BASE_URL`, Daraja `Invalid CallBackURL`, or failed `/health` tunnel probe | Blocked before STK Push with `503 MPESA_CALLBACK_UNREACHABLE` + exact ngrok fix steps; verified by `npm run mpesa:check` |
+| **Timeout** | Outbound Daraja HTTP timeout (`ECONNABORTED`/`ETIMEDOUT`) OR callback `ResultCode: 1037` / `1036` / `1019` | Outbound returns `503 MPESA_GATEWAY_TIMEOUT`; callback marks `FAILED` with `failureCategory: "TIMEOUT"` and clear portal retry prompt (stale `PENDING` > 2m auto-queried by `reconcile-pending`) |
+| **User cancelled** | Callback `ResultCode: 1032` (or `1031`) | Marks `FAILED` (`failureCategory: "USER_CANCELLED"`); portal shows **"Payment cancelled — No money was deducted. Tap Try Again when ready."** |
+| **Wrong PIN** | Callback `ResultCode: 2001` | Marks `FAILED` (`failureCategory: "WRONG_PIN"`); portal shows **"Wrong M-Pesa PIN — Double-check your PIN and tap Try Again."** |
+| **Insufficient funds** | Callback `ResultCode: 1` | Marks `FAILED` (`failureCategory: "INSUFFICIENT_FUNDS"`); portal shows **"Insufficient M-Pesa balance — Top up or select a smaller package."** |
 
-```bash
-curl -X POST http://localhost:3000/api/payments/stk-push \
-  -H "Content-Type: application/json" \
-  -d '{
-    "packageId": "<PACKAGE_UUID>",
-    "phone": "0712345678",
-    "mac": "AA:BB:CC:DD:EE:FF"
-  }'
-```
+### 6. Offline Local Callback Simulation (`npm run simulate:payment`)
+When developing completely offline without Daraja credentials or ngrok (`ROUTER_DRIVER=mock`, refused when `NODE_ENV=production`), run:
 
-Copy the returned `transactionId` and `checkoutRequestId`.
-
-### 4. Simulate a Daraja Callback Locally with `curl`
-
-You can test the full callback → `authorize-session` → mock router flow without waiting for Safaricom by posting a sample Daraja callback payload directly to `/api/mpesa/callback/<MPESA_CALLBACK_SECRET>`:
-
-```bash
-curl -X POST http://localhost:3000/api/mpesa/callback/<MPESA_CALLBACK_SECRET> \
-  -H "Content-Type: application/json" \
-  -d '{
-    "Body": {
-      "stkCallback": {
-        "MerchantRequestID": "29115-34620561-1",
-        "CheckoutRequestID": "<CHECKOUT_REQUEST_ID_FROM_STEP_3>",
-        "ResultCode": 0,
-        "ResultDesc": "The service request is processed successfully.",
-        "CallbackMetadata": {
-          "Item": [
-            { "Name": "Amount", "Value": 50 },
-            { "Name": "MpesaReceiptNumber", "Value": "QGR7X8Y9Z0" },
-            { "Name": "TransactionDate", "Value": 20261129164500 },
-            { "Name": "PhoneNumber", "Value": 254712345678 }
-          ]
-        }
-      }
-    }
-  }'
-```
-
-Then check transaction & session status:
-
-```bash
-curl http://localhost:3000/api/payments/<TRANSACTION_ID>/status
-```
-
-You should see `status: "PAID"` and `session.status: "ACTIVE"` (authorized on the mock router). Replaying the same `curl` command a second time archives the raw duplicate payload in `payment_callbacks` (`is_duplicate = true`) without creating a second session.
-
-### 5. Automated Local Payment Simulation (`npm run simulate:payment`)
-
-With PostgreSQL, Redis, and the local server (`npm run dev`, `ROUTER_DRIVER=mock`) running, you can run the dev-only simulator script ([scripts/simulate-payment.js](scripts/simulate-payment.js)) to verify the entire callback pipeline end to end without real M-Pesa credentials:
-
-```bash
+```powershell
 npm run simulate:payment
 ```
 
-What it tests automatically (and refuses to run if `NODE_ENV=production`):
-1. Picks an active package from PostgreSQL and creates a `PENDING` `Transaction` with a synthetic `CheckoutRequestID`.
-2. Sends a realistic Daraja success callback to `POST /api/mpesa/callback/<MPESA_CALLBACK_SECRET>`.
-3. Waits for the BullMQ `authorize-session` worker and prints the `PAID` `Transaction` and `ACTIVE` `Session` (including `startsAt` / `expiresAt`).
-4. Replays the exact same callback and verifies no second `Session` is created while both raw callbacks are archived (`isDuplicate: true` on the second).
-5. Tests a wrong-amount callback (`Transaction` marked `FAILED`, no `Session` created) and an invalid callback secret (`401 Unauthorized`).
+This creates a synthetic `PENDING` transaction, posts a sample callback to `/api/mpesa/callback/<MPESA_CALLBACK_SECRET>`, proves idempotency on duplicate replay, and tests wrong-amount and bad-secret rejection.
 
 ---
 
 ## Testing & Scripts
 
 ```bash
-# Run Vitest payment suite
+# Run Vitest test suites
 npm test
 
 # Run all suites (Vitest + Node integration tests)
 npm run test:all
+
+# Validate Daraja .env config, live OAuth token (redacted), and ngrok callback reachability
+npm run mpesa:check
 ```
 
 | Script | Description |
@@ -288,6 +282,7 @@ npm run test:all
 | `npm run admin:build` | Type-check and build the React Admin Dashboard into `admin/dist/` (served at `/admin`) |
 | `npm run build` | Build production UI assets (`admin:build`) |
 | `npm start` | Start API server |
+| `npm run mpesa:check` | Secret-free Daraja config, OAuth token, and ngrok callback reachability diagnostics |
 | `npm test` | Run Vitest test suites (`tests/*.vitest.test.js`) |
 | `npm run test:node` | Run Node built-in suites (`tests/phase*.test.js`) |
 | `npm run test:all` | Run both Vitest and Node test suites |

@@ -22,6 +22,7 @@
     "test": "vitest run",
     "test:node": "node --test tests/phase*.test.js",
     "test:all": "vitest run && node --test tests/phase*.test.js",
+    "mpesa:check": "node scripts/check-mpesa.js",
     "simulate:payment": "node scripts/simulate-payment.js"
   },
   "prisma": {

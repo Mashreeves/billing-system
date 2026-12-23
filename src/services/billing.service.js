@@ -5,6 +5,7 @@ import {
   NotFoundError,
 } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { classifyDarajaResult } from '../lib/mpesaErrors.js';
 import {
   calculateCustomHoursPriceKes,
   CUSTOM_HOURLY_PACKAGE_CODE,
@@ -506,11 +507,16 @@ export function createBillingService({
         );
       }
 
+      const classified = classifyDarajaResult(settlement.resultCode, settlement.resultDesc);
       realtime.emitPaymentUpdated(settlement.transactionId, {
         transactionId: settlement.transactionId,
         status: 'FAILED',
         resultCode: settlement.resultCode,
         resultDesc: settlement.resultDesc,
+        failureCategory: classified.category,
+        failureTitle: classified.title,
+        userMessage: classified.customerMessage,
+        retryable: classified.retryable,
       });
 
       return settlement;
@@ -646,6 +652,11 @@ export function createBillingService({
         }
       : null;
 
+    const failureInfo =
+      transaction.status === 'FAILED'
+        ? classifyDarajaResult(transaction.resultCode, transaction.resultDesc)
+        : null;
+
     return {
       transactionId: transaction.id,
       status: transaction.status,
@@ -654,6 +665,14 @@ export function createBillingService({
       mpesaReceiptNumber: transaction.mpesaReceiptNumber,
       resultCode: transaction.resultCode,
       resultDesc: transaction.resultDesc,
+      ...(failureInfo
+        ? {
+            failureCategory: failureInfo.category,
+            failureTitle: failureInfo.title,
+            userMessage: failureInfo.customerMessage,
+            retryable: failureInfo.retryable,
+          }
+        : {}),
       paidAt: transaction.paidAt,
       createdAt: transaction.createdAt,
       package: transaction.package,

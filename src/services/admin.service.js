@@ -1127,6 +1127,10 @@ export function createAdminService({
     };
   }
 
+  async function getMpesaDiagnostics({ probeCallback = false } = {}) {
+    return mpesa.runDiagnostics({ checkCallbackReachability: Boolean(probeCallback) });
+  }
+
   return {
     login,
     getProfile,
@@ -1148,6 +1152,7 @@ export function createAdminService({
     testRouterConnection,
     getStatsSummary,
     getSystemInfo,
+    getMpesaDiagnostics,
   };
 }
 

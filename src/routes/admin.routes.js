@@ -26,6 +26,7 @@ import {
   listTransactionsQuerySchema,
   listUsersQuerySchema,
   listVouchersQuerySchema,
+  mpesaDiagnosticsQuerySchema,
   needsAttentionQuerySchema,
   previewPricingBodySchema,
   priceHistoryQuerySchema,
@@ -83,8 +84,14 @@ export function createAdminRouter({
   // Enforce mandatory password rotation when default seed password or admin reset flag is active
   router.use(requirePasswordRotated);
 
-  // OWNER-only system overview, audit logs & staff management
+  // OWNER-only system overview, Daraja diagnostics, audit logs & staff management
   router.get('/system/info', requireOwner, controller.getSystemInfo);
+  router.get(
+    '/mpesa/diagnostics',
+    requireOwner,
+    validate({ query: mpesaDiagnosticsQuerySchema }),
+    controller.getMpesaDiagnostics,
+  );
   router.get(
     '/audit-logs',
     requireOwner,

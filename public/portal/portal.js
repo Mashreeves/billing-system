@@ -181,7 +181,7 @@ function subS(id,all){
   try{
     var s=W.io({transports:['websocket','polling']});st.sock=s;
     s.on('connect',function(){s.emit('transaction:subscribe',{transactionId:id});});
-    if(all){s.on('payment:updated',function(d){if(d&&d.status==='PAID')onPd(d);else if(d&&d.status==='FAILED')onFl(d.resultDesc,false);});s.on('session:provisioning',function(){el.s3.className='step active';});}
+    if(all){s.on('payment:updated',function(d){if(d&&d.status==='PAID')onPd(d);else if(d&&d.status==='FAILED')onFl(d.userMessage||d.resultDesc,false,d.failureTitle);});s.on('session:provisioning',function(){el.s3.className='step active';});}
     s.on('session:active',onAct);s.on('session:failed',function(d){onDly(d&&d.message);});
   }catch(e){}
 }
@@ -196,11 +196,12 @@ function onPd(d){
   tx(el.s1s,'Confirmed on phone');tx(el.s2s,st.rcpt?'Receipt: '+st.rcpt:'Payment verified');
   if(!st.done){tx(el.s3s,'Authorizing device on WiFi router...');tx(el.stT,'Payment confirmed!');tx(el.stM,'Activating your WiFi now...');}
 }
-function onFl(rs,to){
+function onFl(rs,to,tl){
   if(st.done)return;st.done=true;stpT();clTx();el.sb.hidden=el.eb.hidden=true;el.sp.className='spinner failed';sStp('error','','');
   var fallback='The M-Pesa prompt was cancelled or failed. You have not been charged.';
-  tx(el.s1s,to?'Prompt timed out':(rs||fallback));tx(el.stT,to?'Prompt timed out':'Payment not completed');
-  tx(el.stM,to?'No confirmation received. If you paid, use "Already Paid" to restore.':(rs||fallback));el.ryB.hidden=el.rsB.hidden=false;
+  var head=to?'M-Pesa prompt timed out':(tl||'Payment not completed');
+  var body=to?'No confirmation received. Keep your phone unlocked and tap Try Again, or use "Already Paid" if you completed payment.':(rs||fallback);
+  tx(el.s1s,head);tx(el.stT,head);tx(el.stM,body);el.ryB.hidden=el.rsB.hidden=false;
 }
 function onAct(d){
   if(st.done)return;st.done=true;stpT();clTx();el.sb.hidden=true;el.sp.className='spinner done';sStp('completed','completed','completed');
@@ -224,7 +225,7 @@ function pollTx(id,fin){
   req('GET','/api/payments/'+E(id)+'/status',null,function(e,r){
     if(e){if(e.status===404)rstSt();else if(fin)onFl('',true);return;}
     var x=(r&&r.data)||r;if(!x)return;if(x.createdAt&&!st.txAt)st.txAt=new Date(x.createdAt).getTime();
-    if(x.status==='FAILED')onFl(x.resultDesc,false);
+    if(x.status==='FAILED')onFl(x.userMessage||x.resultDesc,false,x.failureTitle);
     else if(x.status==='PAID'){onPd(x);if(x.session&&x.session.status==='ACTIVE')onAct({expiresAt:x.session.expiresAt,loggedInImmediately:true});}
     else if(fin)onFl('',true);
   });

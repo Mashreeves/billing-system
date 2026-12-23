@@ -445,3 +445,12 @@ export const resetStaffPasswordBodySchema = z
     newPassword: strongPasswordSchema,
   })
   .strict();
+
+export const mpesaDiagnosticsQuerySchema = z
+  .object({
+    probeCallback: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((v) => v === 'true'),
+  })
+  .strict();
