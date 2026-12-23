@@ -1,9 +1,10 @@
 /**
  * Server-side HTML renderer for the Captive Portal (/portal).
- * Stage 1 redesign (English-only): mobile-first single-column layout, compact header,
- * live status banners, touch-friendly package cards (no speeds, optional DB-driven Popular
- * badge), phone input under plans, sticky bottom pay bar with NO accept checkbox, quiet
- * secondary links ("Have a voucher?", "Already paid?"), and lightweight Terms modal.
+ * Stage 2 (English-only): clean modern visual style, design tokens, smooth lightweight
+ * animations (prefers-reduced-motion), skeleton cards while plans load, polished waiting
+ * screen (progress bar, STK countdown, cancel/retry), success/connected screen (animated
+ * checkmark, "You are connected", live countdown, expiry time, "Add time"), plain failure
+ * screen, sticky pay bar with NO accept checkbox, quiet secondary links, Terms modal.
  * Zero external resources, strict CSP 'self', under 100 KB total weight.
  */
 
@@ -15,6 +16,19 @@ export function escapeHtml(value) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+const SKELETON_CARDS_HTML = [0, 1]
+  .map(
+    () =>
+      '<div class="sk-card" aria-hidden="true"><div class="sk-row"><span class="sk-l sk-w1"></span><span class="sk-dot"></span></div><span class="sk-l sk-w2"></span><div class="sk-chips"><span class="sk-c"></span><span class="sk-c"></span></div></div>',
+  )
+  .join('');
+
+const CHECK_SVG =
+  '<svg class="ic-svg" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle class="ic-ring" cx="12" cy="12" r="10"/><path class="ic-chk" d="M7.5 12.5l3 3 6-6.5"/></svg>';
+
+const FAIL_SVG =
+  '<svg class="ic-svg" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle class="ic-ring" cx="12" cy="12" r="10"/><path class="ic-x" d="M9 9l6 6M15 9l-6 6"/></svg>';
 
 export function renderPortalHtml({
   branding,
@@ -78,20 +92,32 @@ export function renderPortalHtml({
     </section>
     <section class="sb sbc" id="connecting-banner" aria-live="polite" hidden>
       <span class="ms" aria-hidden="true"></span>
-      <div><strong id="connecting-banner-title">Payment received, connecting...</strong><p class="mu" id="connecting-banner-sub">Activating your device on the WiFi router.</p></div>
+      <div class="sbc-copy">
+        <strong id="connecting-banner-title">Payment received, connecting...</strong>
+        <p class="mu" id="connecting-banner-sub">Activating your device on the WiFi router.</p>
+        <div class="prg prg-sm" aria-hidden="true"><span class="prg-bar"></span></div>
+      </div>
     </section>
-    <section class="sb" id="active-session-card" aria-live="polite" hidden>
+    <section class="sb sb-ok" id="active-session-card" aria-live="polite" hidden>
       <div class="abt">
-        <div class="abc"><strong class="ah" id="active-welcome-line">Welcome back</strong><p class="mu" id="active-pkg-meta"></p></div>
+        <div class="ab-lead">
+          <span class="ok-ico" aria-hidden="true">${CHECK_SVG}</span>
+          <div class="abc">
+            <span class="conn-pill" id="active-connected-label">You are connected</span>
+            <strong class="ah" id="active-welcome-line">Welcome back</strong>
+            <p class="mu" id="active-pkg-meta"></p>
+          </div>
+        </div>
         <strong class="atp" id="active-countdown">--:--:--</strong>
       </div>
       <div class="ba bw ti" id="tether-banner" role="alert" hidden>
         <strong>Hotspot sharing detected</strong>
         <p id="tether-banner-text">Hotspot sharing detected. Turn it off to reconnect.</p>
       </div>
-      <div class="aa">
+      <div class="aa-row">
         <button type="button" class="bt bp bf" id="router-login-btn" hidden>Connect to Internet</button>
         <a class="bt bp bf" id="continue-browsing-link" href="${linkOrigAttr || 'http://detectportal.firefox.com/'}">Start Browsing</a>
+        <button type="button" class="bt bs bf" id="add-time-btn">Add time</button>
       </div>
     </section>
     <div id="portal-flow">
@@ -102,7 +128,7 @@ export function renderPortalHtml({
       <div class="al" id="portal-alert" role="alert" hidden></div>
       <section class="ps" aria-labelledby="plans-heading">
         <div class="sh"><h2 id="plans-heading">Choose a plan</h2><span class="mu" id="packages-count"></span></div>
-        <div class="pg" id="packages-grid" aria-live="polite"><div class="sx">Loading WiFi plans...</div></div>
+        <div class="pg" id="packages-grid" aria-live="polite" aria-busy="true">${SKELETON_CARDS_HTML}</div>
         <section class="hr" id="hourly-box" hidden>
           <div class="hh"><div><strong>Or buy by the hour</strong><p class="mu" id="hourly-rate-note"></p></div><div class="pp" id="hourly-price-preview">KES 10</div></div>
           <div class="hl">
@@ -167,9 +193,14 @@ export function renderPortalHtml({
       </section>
     </div>
     <section class="cd stc" id="payment-status-card" aria-live="polite" hidden>
-      <div class="spn" id="status-spinner" aria-hidden="true"></div>
+      <div class="st-vis" id="status-visual" aria-hidden="true">
+        <div class="spn" id="status-spinner"></div>
+        <span class="st-ico st-ico-ok" id="status-ok-icon" hidden>${CHECK_SVG}</span>
+        <span class="st-ico st-ico-no" id="status-no-icon" hidden>${FAIL_SVG}</span>
+      </div>
       <h2 id="status-title">Check your phone</h2>
-      <p class="mu stm" id="status-message">Enter your M-Pesa PIN on the prompt sent to your phone.</p>
+      <p class="mu stm" id="status-message">Check your phone and enter your M-Pesa PIN.</p>
+      <div class="prg" id="status-progress" aria-hidden="true"><span class="prg-bar"></span></div>
       <div class="skt" id="stk-timer-box"><span>Expires in</span> <strong id="stk-countdown">05:00</strong></div>
       <div class="exb" id="status-expiry-box" hidden><span id="status-expiry-label"></span><strong id="status-expiry-value"></strong><small id="status-receipt-value"></small></div>
       <ol class="stp">
@@ -179,7 +210,8 @@ export function renderPortalHtml({
       </ol>
       <div class="aa">
         <button type="button" class="bt bp bf" id="status-retry-btn" hidden>Try Again</button>
-        <button type="button" class="bt bs bf" id="status-reset-btn" hidden>Back to Plans</button>
+        <button type="button" class="bt bs bf" id="status-add-time-btn" hidden>Add time</button>
+        <button type="button" class="bt bs bf" id="status-reset-btn">Cancel</button>
       </div>
     </section>
     <div class="mb" id="terms-modal" role="dialog" aria-modal="true" aria-labelledby="terms-modal-title" hidden>

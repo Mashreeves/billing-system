@@ -271,11 +271,21 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(html).not.toMatch(/\sstyle\s*=/i);
     expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/i);
 
-    // Operator accent color injected cleanly via /portal/portal.css
+    // Operator accent color & Stage 2 design tokens/animations in /portal/portal.css
     const cssRes = await fetch(`${baseUrl}/portal/portal.css`);
     const css = await cssRes.text();
     expect(cssRes.status).toBe(200);
     expect(css).toContain('--accent:#2563eb');
+    expect(css).toContain('prefers-reduced-motion');
+    expect(css).toContain('@keyframes shm');
+    expect(css).toContain('@keyframes chkDraw');
+
+    // Stage 2 UI elements: skeleton cards, waiting progress bar, connected check & Add time
+    expect(html).toContain('sk-card');
+    expect(html).toContain('id="status-progress"');
+    expect(html).toContain('Check your phone and enter your M-Pesa PIN.');
+    expect(html).toContain('You are connected');
+    expect(html).toContain('id="add-time-btn"');
 
     // Measure total uncompressed portal page weight (HTML + CSS + JS + SVG + socket.io.min.js)
     const [jsRes, logoRes, sioMinBuf] = await Promise.all([

@@ -393,10 +393,17 @@ async function runE2E() {
     });
     assert.equal(cbRes.status, 200);
 
-    // Watch live UI automatically advance to active session card ("Welcome back")
+    // Watch live UI automatically advance to active session card ("You are connected" + "Welcome back" + "Add time")
     await portalPage.waitForSelector('#active-session-card:not([hidden])', { timeout: 10000 });
     const activeHeading = await portalPage.locator('#active-session-card').innerText();
+    assert.match(activeHeading, /You are connected/i);
     assert.match(activeHeading, /Welcome back/i);
+    assert.equal(await portalPage.locator('#add-time-btn').isVisible(), true, 'Expected visible Add time button');
+
+    // Clicking "Add time" reveals plans underneath while keeping live connected banner visible
+    await portalPage.click('#add-time-btn');
+    await portalPage.waitForSelector('#portal-flow:not([hidden])');
+    assert.equal(await portalPage.locator('#active-session-card').isVisible(), true);
 
     // Reload portal -> returning customer auto-detected immediately without payment screen
     await portalPage.reload({ waitUntil: 'networkidle' });
