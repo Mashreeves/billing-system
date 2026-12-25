@@ -15,12 +15,8 @@ export function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-const SKELETON_CARDS_HTML = [0, 1]
-  .map(
-    () =>
-      '<div class="sk-card" aria-hidden="true"><div class="kr"><span class="kl kw1"></span><span class="kd"></span></div><span class="kl kw2"></span><div class="kc"><span class="kch"></span><span class="kch"></span></div></div>',
-  )
-  .join('');
+const SKELETON_CARDS_HTML =
+  '<div class="sk-card" aria-hidden="true"><div class="kr"><span class="kl kw1"></span><span class="kd"></span></div><span class="kl kw2"></span><div class="kc"><span class="kch"></span><span class="kch"></span></div></div>';
 
 const CHECK_SVG =
   '<svg class="is" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true"><circle class="ir" cx="12" cy="12" r="10"/><path class="ik" d="M7.5 12.5l3 3 6-6.5"/></svg>';
@@ -83,6 +79,7 @@ export function renderPortalHtml({
 <div class="ar"><button type="button" class="bt bp bf" id="rlb" hidden>Connect to Internet</button><a class="bt bp bf" id="cbl" href="${linkOrigAttr || 'http://detectportal.firefox.com/'}">Start Browsing</a><button type="button" class="bt bs bf" id="add-time-btn">Add time</button></div>
 </section>
 <div id="portal-flow">
+<section class="ba bw eb2" id="expired-banner" role="status" hidden><div><strong>Your time has ended</strong><p id="expm">Choose a plan below to get back online.</p></div><button type="button" class="bt bp bsm" id="buy-again-btn">Buy another package</button></section>
 <section class="he"><h1 class="ht">Get online in seconds</h1><p class="hs">Pick a WiFi plan and pay instantly with M-Pesa.</p></section>
 <div class="al ali ab2" id="add-time-banner" hidden><span>Adding time to your active pass.</span><button type="button" class="il" id="cancel-add-time-btn">Done</button></div>
 <div class="al" id="portal-alert" role="alert" hidden></div>

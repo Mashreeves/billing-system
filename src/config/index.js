@@ -112,6 +112,7 @@ const envSchema = z
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
       z.string().trim().max(40).optional(),
     ),
+    PORTAL_PUBLIC_URL: optionalUrlString,
     PORTAL_TERMS_VERSION: z.string().trim().min(1).max(32).default('2026-01'),
     PORTAL_TERMS_TEXT: z
       .string()
@@ -378,6 +379,9 @@ export function loadConfig(rawEnv = process.env) {
       logoPath: env.PORTAL_LOGO_PATH,
       accentColor: env.PORTAL_ACCENT_COLOR,
       supportPhone: env.PORTAL_SUPPORT_PHONE ?? '',
+      publicUrl:
+        (env.PORTAL_PUBLIC_URL ? env.PORTAL_PUBLIC_URL.replace(/\/+$/, '') : '') ||
+        (callbackBaseUrl ? `${callbackBaseUrl}/portal` : `http://localhost:${env.PORT}/portal`),
       termsVersion: env.PORTAL_TERMS_VERSION,
       termsText: env.PORTAL_TERMS_TEXT || env.PORTAL_TERMS_TEXT_EN,
     }),

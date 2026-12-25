@@ -179,6 +179,10 @@ async function runE2E() {
   const e2eMac = `AA:BB:CC:E2:${runId.slice(0, 2).toUpperCase()}:${runId.slice(2, 4).toUpperCase()}`;
   const e2eReceipt = `E2E${runId.toUpperCase()}99`;
   const stubCheckoutId = `ws_CO_E2E_${runId}`;
+  const e2eExpPhone = `2547${Math.floor(10000000 + Math.random() * 89999999)}`;
+  const e2eExpMac = `AA:BB:CC:E3:${runId.slice(0, 2).toUpperCase()}:${runId.slice(2, 4).toUpperCase()}`;
+  const e2eExpReceipt = `E2X${runId.toUpperCase()}88`;
+  const stubExpCheckoutId = `ws_CO_E2X_${runId}`;
   const callbackSecret = process.env.MPESA_CALLBACK_SECRET;
 
   let server;
@@ -186,6 +190,8 @@ async function runE2E() {
   let browser;
   let e2eAdmin;
   let createdTxId = null;
+  let createdExpTxId = null;
+  let stkCallCount = 0;
 
   try {
     // Ensure default portal speed setting is OFF on test DB
@@ -265,9 +271,11 @@ async function runE2E() {
       mpesa: {
         parseStkCallback,
         async initiateStkPush() {
+          stkCallCount += 1;
+          const isSecond = stkCallCount > 1;
           return {
-            merchantRequestId: `mr_e2e_${runId}`,
-            checkoutRequestId: stubCheckoutId,
+            merchantRequestId: isSecond ? `mr_e2x_${runId}` : `mr_e2e_${runId}`,
+            checkoutRequestId: isSecond ? stubExpCheckoutId : stubCheckoutId,
             responseCode: '0',
             responseDescription: 'Success. Request accepted for processing',
             customerMessage: 'Enter your M-Pesa PIN on your phone.',
@@ -495,7 +503,90 @@ async function runE2E() {
     assert.equal(unknownErrors.length, 0, `Unknown-MAC portal errors: ${unknownErrors.join('; ')}`);
     await unknownMacCtx.close();
 
-    console.log('[e2e] PASS: Portal flow (checkout -> callback -> live code + Copy + localStorage -> masked on fresh browser -> Add time -> Enter/Recover/Lost panels, 0 console errors)');
+    // Stage C live expiry -> buy-again screen + pre-filled phone + expired code prompt
+    const expCtx = await browser.newContext();
+    const expPage = await expCtx.newPage();
+    const expErrors = [];
+    expPage.on('console', (msg) => {
+      if (msg.type() === 'error') expErrors.push(msg.text());
+    });
+    expPage.on('pageerror', (err) => expErrors.push(err.message));
+
+    await expPage.goto(`${baseUrl}/portal?mac=${encodeURIComponent(e2eExpMac)}&ip=10.5.50.79`, {
+      waitUntil: 'networkidle',
+    });
+    await expPage.waitForSelector('.pkg-card');
+    await expPage.fill('#phone-input', e2eExpPhone);
+    await expPage.click('#pay-submit-btn');
+    await expPage.waitForSelector('#payment-status-card:not([hidden])');
+
+    const expPendingTx = await testPrisma.transaction.findUnique({
+      where: { checkoutRequestId: stubExpCheckoutId },
+    });
+    assert.ok(expPendingTx, 'Expected second PENDING tx for Stage C E2E');
+    createdExpTxId = expPendingTx.id;
+
+    const expCb = await fetch(`${baseUrl}/api/mpesa/callback/${callbackSecret}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        Body: {
+          stkCallback: {
+            MerchantRequestID: expPendingTx.merchantRequestId,
+            CheckoutRequestID: stubExpCheckoutId,
+            ResultCode: 0,
+            ResultDesc: 'The service request is processed successfully.',
+            CallbackMetadata: {
+              Item: [
+                { Name: 'Amount', Value: expPendingTx.amountKes },
+                { Name: 'MpesaReceiptNumber', Value: e2eExpReceipt },
+                { Name: 'TransactionDate', Value: 20261224103000 },
+                { Name: 'PhoneNumber', Value: Number(e2eExpPhone) },
+              ],
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(expCb.status, 200);
+    await expPage.waitForSelector('#active-voucher-box:not([hidden])', { timeout: 10000 });
+    const expIssuedCode = (await expPage.locator('#active-voucher-code').innerText()).trim();
+    // Allow brief WebSocket handshake for device:subscribe room join before firing live expiry
+    await expPage.waitForTimeout(300);
+
+    // Trigger automatic session expiry on the server -> open browser tab receives Socket.IO session:expired live!
+    const expDbSess = await testPrisma.session.findUnique({
+      where: { transactionId: createdExpTxId },
+    });
+    assert.ok(expDbSess, 'Expected active session for Stage C E2E');
+    await sessionSvc.expireSession(expDbSess.id, { reason: 'TIME_EXPIRED' });
+
+    await expPage.waitForSelector('#expired-banner:not([hidden])', { timeout: 10000 });
+    assert.match(await expPage.locator('#expired-banner').innerText(), /Your time has ended/i);
+    assert.equal(await expPage.locator('#buy-again-btn').isVisible(), true);
+
+    // Reload /portal (simulating returning to captive portal after router disconnects device) -> phone pre-filled from last purchase!
+    await expPage.reload({ waitUntil: 'networkidle' });
+    await expPage.waitForSelector('#expired-banner:not([hidden])', { timeout: 10000 });
+    assert.equal(await expPage.locator('#phone-input').inputValue(), e2eExpPhone);
+    assert.equal(expErrors.length, 0, `Stage C expiry portal errors before 400 probe: ${expErrors.join('; ')}`);
+
+    // Entering the expired code shows exact prompt: "This code has expired. Buy a new package."
+    await expPage.click('#open-voucher-btn');
+    await expPage.waitForSelector('#panel-voucher:not([hidden])');
+    await expPage.fill('#voucher-code-input', expIssuedCode);
+    await expPage.click('#voucher-submit-btn');
+    await expPage.waitForSelector('#portal-alert:not([hidden])', { timeout: 5000 });
+    assert.match(
+      await expPage.locator('#portal-alert').innerText(),
+      /This code has expired\. Buy a new package\./,
+    );
+    // Ignore only the intentional HTTP 400 network log from submitting an expired code; zero JS/CSP errors allowed
+    const unexpectedExpErrors = expErrors.filter((msg) => !/status of 400 \(Bad Request\)/i.test(msg));
+    assert.equal(unexpectedExpErrors.length, 0, `Stage C unexpected portal errors: ${unexpectedExpErrors.join('; ')}`);
+    await expCtx.close();
+
+    console.log('[e2e] PASS: Portal flow (checkout -> callback -> live code + Copy + localStorage -> masked on fresh browser -> Add time -> live expiry buy-again + pre-filled phone + expired-code prompt, 0 console errors)');
 
     // =========================================================================
     // FLOW 2: Admin Login -> Overview -> Transactions -> Sessions Revoke -> Tether & Notifications
@@ -575,14 +666,14 @@ async function runE2E() {
     if (server) await new Promise((resolve) => server.close(resolve));
 
     // Clean up ONLY the rows created by this E2E run inside wifi_billing_test
-    if (createdTxId) {
-      await testPrisma.smsNotification.deleteMany({ where: { transactionId: createdTxId } });
-      await testPrisma.session.deleteMany({ where: { transactionId: createdTxId } });
-      await testPrisma.voucher.deleteMany({ where: { transactionId: createdTxId } });
-      await testPrisma.paymentCallback.deleteMany({ where: { transactionId: createdTxId } });
-      await testPrisma.transaction.deleteMany({ where: { id: createdTxId } });
+    for (const txId of [createdTxId, createdExpTxId].filter(Boolean)) {
+      await testPrisma.smsNotification.deleteMany({ where: { transactionId: txId } });
+      await testPrisma.session.deleteMany({ where: { transactionId: txId } });
+      await testPrisma.voucher.deleteMany({ where: { transactionId: txId } });
+      await testPrisma.paymentCallback.deleteMany({ where: { transactionId: txId } });
+      await testPrisma.transaction.deleteMany({ where: { id: txId } });
     }
-    await testPrisma.customer.deleteMany({ where: { phone: e2ePhone } }).catch(() => {});
+    await testPrisma.customer.deleteMany({ where: { phone: { in: [e2ePhone, e2eExpPhone] } } }).catch(() => {});
     if (e2eAdmin?.id) {
       await testPrisma.adminAuditLog.deleteMany({ where: { adminId: e2eAdmin.id } });
       await testPrisma.adminUser.deleteMany({ where: { id: e2eAdmin.id } });

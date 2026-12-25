@@ -6,7 +6,7 @@
 body{margin:0;font:16px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--tx);min-height:100vh;-webkit-font-smoothing:antialiased}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .sk{position:absolute;left:-9999px;top:8px;padding:8px 14px;border-radius:8px;z-index:100}.sk:focus{left:8px}
-.pm,.ps,.cs,.sp,.fm,.fd,.aa,.sw,.stp,.mo,.ft,.hr,.pkg-card,.ptw,.sk-card,.sc2,.abc,.vb,.vc{display:flex;flex-direction:column}
+.pm,.ps,.cs,.sp,.fm,.fd,.aa,.sw,.stp,.mo,.ft,.hr,.pkg-card,.ptw,.sk-card,.sc2,.abc,.vb,.vc,.eb2{display:flex;flex-direction:column}
 .hi,.br,.hc,.abt,.al2,.sbc,.sh,.pt,.hh,.pr,.hl,.sl,.ph,.st,.fm2,.kr,.kc,.ar,.vt,.ab2,.pme,.sv2{display:flex;align-items:center}
 .oi,.pk,.bt,.si,.sd,.mb,.sc,.skt{display:inline-flex;align-items:center;justify-content:center}
 .sb,.cd,.pkg-card,.hr,.mo,.sk-card,.sx{background:var(--sf);border-radius:16px}
@@ -39,7 +39,7 @@ a,.oi,.cp,.atp,.pp,.fh.ok,.il,.ql:hover,.ql.on,.sio{color:var(--accent)}
 .hi,.abt,.vt,.ab2,.sh,.pt,.hh,.kr,.hl,.ph{justify-content:space-between}
 .vt,.ar,.pme,.hl,.sl,.fm2{flex-wrap:wrap}
 .sx,.sv,.ptl,.stc,.ft,.sf2{text-align:center}
-.br,.hi,.vt,.ab2,.aa,.stp,.pkg-card,.ar,.kr,.hl{gap:10px}
+.br,.hi,.vt,.ab2,.aa,.stp,.pkg-card,.ar,.kr,.hl,.eb2{gap:10px}
 .pr,.pme,.kc,.fd,.vb,.ft,.fm2{gap:6px}
 .hc,.sh,.pt,.hh,.sl,.ph,.skt{gap:8px}
 .abt,.ps,.hr,.sw,.sk-card,.st,.al2{gap:12px}
@@ -54,7 +54,7 @@ a,.oi,.cp,.atp,.pp,.fh.ok,.il,.ql:hover,.ql.on,.sio{color:var(--accent)}
 .ba,.al{font-size:.88rem;border:1px solid transparent}.ba p{margin:4px 0 0}
 .be,.ale,.sin,.st.no{background:var(--eb);color:var(--et);border-color:var(--ed)}.be,.ale,.al,.fh.err,.fh.ok,.vlo{font-weight:600}
 .bw,.sw{background:var(--wb);border-color:var(--wd)}.bw,.sw h3{color:var(--wt)}
-.sb{border:1.5px solid var(--ab);padding:16px;animation:fadeUp .24s var(--e)}
+.sb{border:1.5px solid var(--ab);padding:16px;animation:fadeUp .24s var(--e)}.eb2{border-width:1.5px;animation:fadeUp .24s var(--e)}
 .sc2{flex:1;gap:3px}.sbc p,.abc p,.hh p{margin:2px 0 0}
 .ms{width:24px;height:24px;border:3px solid var(--as);border-top-color:var(--accent);animation:ps .85s linear infinite}
 .abt,.al2,.pt,.hh{align-items:flex-start}.abt,.vb,.prg,.stm{margin-bottom:14px}

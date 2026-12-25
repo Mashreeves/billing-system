@@ -28,7 +28,7 @@ export function startWorkers({ billingService, sessionService, log = logger } = 
   const reconcilePendingWorker = startReconcilePendingWorker({ billing: billingService, log });
   const provisionWorker = startProvisionWorker({ sessions: sessionService, log });
   const reconcileSessionsWorker = startReconcileWorker({ sessions: sessionService, log });
-  const routerSyncWorker = startRouterSyncWorker({ log });
+  const routerSyncWorker = startRouterSyncWorker({ sessions: sessionService, log });
   const tetherMonitorWorker = startTetherMonitorWorker({ log });
   const expiryReminderWorker = startExpiryReminderWorker({ log });
 

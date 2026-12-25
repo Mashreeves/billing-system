@@ -337,7 +337,9 @@ export function createVoucherService({
     });
     const now = new Date();
 
-    async function failGeneric(internalReason, extraPhone = null) {
+    const expiredCodeMessage = 'This code has expired. Buy a new package.';
+
+    async function failGeneric(internalReason, extraPhone = null, { isOwnedExpired = false } = {}) {
       const failOutcome = await resolvedLockout.recordFailure({
         ipAddress: effectiveIp,
         macAddress,
@@ -354,6 +356,12 @@ export function createVoucherService({
             lockoutLevel: failOutcome.lockoutLevel,
             scope: failOutcome.scope,
           },
+        });
+      }
+      if (isOwnedExpired) {
+        throw new AppError(expiredCodeMessage, {
+          statusCode: 400,
+          code: 'VOUCHER_EXPIRED',
         });
       }
       throw new AppError(GENERIC_INVALID_CODE_MSG, {
@@ -409,19 +417,37 @@ export function createVoucherService({
 
       const source = voucherRow.source || 'ADMIN_BATCH';
       const status = voucherRow.status;
+      const isOwnedByThisDevice = Boolean(
+        voucherRow.bound_mac_address && voucherRow.bound_mac_address === macAddress,
+      );
 
-      // Reject revoked, cancelled, replaced, or already expired codes uniformly
-      if (status === 'CANCELLED' || status === 'REVOKED' || status === 'REPLACED' || status === 'EXPIRED') {
+      // Reject revoked, cancelled, or replaced codes uniformly
+      if (status === 'CANCELLED' || status === 'REVOKED' || status === 'REPLACED') {
         return { outcome: 'invalid', reason: status.toLowerCase(), boundPhone: voucherRow.bound_phone };
       }
 
-      if (voucherRow.expires_at && new Date(voucherRow.expires_at) <= now) {
-        if (status === 'ACTIVE' || status === 'UNUSED') {
+      if (status === 'EXPIRED') {
+        return {
+          outcome: 'invalid',
+          reason: 'expired',
+          boundPhone: voucherRow.bound_phone,
+          isOwnedExpired: isOwnedByThisDevice,
+        };
+      }
+
+      const graceMs = Math.max(0, Number(config.expiry?.graceSeconds || 0)) * 1000;
+      if (voucherRow.expires_at && new Date(voucherRow.expires_at).getTime() + graceMs <= now.getTime()) {
+        if (status === 'ACTIVE' || status === 'UNUSED' || status === 'REDEEMED') {
           await tx.voucher
             .update({ where: { id: voucherRow.id }, data: { status: 'EXPIRED' } })
             .catch(() => {});
         }
-        return { outcome: 'invalid', reason: 'expired', boundPhone: voucherRow.bound_phone };
+        return {
+          outcome: 'invalid',
+          reason: 'expired',
+          boundPhone: voucherRow.bound_phone,
+          isOwnedExpired: isOwnedByThisDevice,
+        };
       }
 
       // --- Path A: Post-Payment Voucher (source === 'PAYMENT') ---
@@ -455,18 +481,35 @@ export function createVoucherService({
           await tx.voucher
             .update({ where: { id: voucherRow.id }, data: { status: 'EXPIRED' } })
             .catch(() => {});
-          return { outcome: 'invalid', reason: 'session_ended', boundPhone: voucherRow.bound_phone };
+          const ownedExpired =
+            boundSession?.status === 'EXPIRED' &&
+            (isOwnedByThisDevice || boundSession.macAddress === macAddress);
+          return {
+            outcome: 'invalid',
+            reason: boundSession?.status === 'EXPIRED' ? 'session_expired' : 'session_ended',
+            boundPhone: voucherRow.bound_phone,
+            isOwnedExpired: ownedExpired,
+          };
         }
 
-        if (boundSession.status === 'ACTIVE' && boundSession.expiresAt && new Date(boundSession.expiresAt) <= now) {
+        if (
+          boundSession.status === 'ACTIVE' &&
+          boundSession.expiresAt &&
+          new Date(boundSession.expiresAt).getTime() + graceMs <= now.getTime()
+        ) {
           await tx.session.update({
             where: { id: boundSession.id },
-            data: { status: 'EXPIRED', endedAt: boundSession.expiresAt },
+            data: { status: 'EXPIRED', isOnline: false, endedAt: boundSession.expiresAt, endedReason: 'TIME_EXPIRED' },
           });
           await tx.voucher
             .update({ where: { id: voucherRow.id }, data: { status: 'EXPIRED' } })
             .catch(() => {});
-          return { outcome: 'invalid', reason: 'session_expired', boundPhone: voucherRow.bound_phone };
+          return {
+            outcome: 'invalid',
+            reason: 'session_expired',
+            boundPhone: voucherRow.bound_phone,
+            isOwnedExpired: isOwnedByThisDevice || boundSession.macAddress === macAddress,
+          };
         }
 
         const boundMac = boundSession.macAddress || voucherRow.bound_mac_address;
@@ -563,7 +606,9 @@ export function createVoucherService({
     });
 
     if (txResult.outcome === 'invalid') {
-      return failGeneric(txResult.reason, txResult.boundPhone || null);
+      return failGeneric(txResult.reason, txResult.boundPhone || null, {
+        isOwnedExpired: Boolean(txResult.isOwnedExpired),
+      });
     }
 
     if (txResult.outcome === 'device_already_active') {

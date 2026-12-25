@@ -302,6 +302,10 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(html).toContain('id="lost-result-box"');
     expect(html).toContain('Randomised MAC');
     expect(html).toContain('Private Wi-Fi Address');
+    expect(html).toContain('id="expired-banner"');
+    expect(html).toContain('Your time has ended');
+    expect(html).toContain('id="buy-again-btn"');
+    expect(html).toContain('Buy another package');
 
     // Measure total uncompressed portal page weight (HTML + CSS + JS + SVG + socket.io.min.js)
     const [jsRes, logoRes, sioMinBuf] = await Promise.all([

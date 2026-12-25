@@ -512,6 +512,7 @@ export const updateNotificationSettingsBodySchema = z
       .min(1, 'Reminder lead time must be at least 1 minute')
       .max(60, 'Reminder lead time must be at most 60 minutes')
       .optional(),
+    expirySmsEnabled: z.boolean().optional(),
     otpEnabled: z.boolean().optional(),
     tetherWarningsEnabled: z.boolean().optional(),
   })
@@ -523,7 +524,15 @@ export const updateNotificationSettingsBodySchema = z
 export const listNotificationLogsQuerySchema = z
   .object({
     category: z
-      .enum(['RECEIPT', 'EXPIRY_REMINDER', 'DEVICE_SWITCH_OTP', 'TETHER_WARNING', 'TEST'])
+      .enum([
+        'RECEIPT',
+        'VOUCHER_CODE',
+        'EXPIRY_REMINDER',
+        'SESSION_EXPIRED',
+        'DEVICE_SWITCH_OTP',
+        'TETHER_WARNING',
+        'TEST',
+      ])
       .optional(),
     status: z.enum(['SENT', 'FAILED', 'SKIPPED']).optional(),
     language: z.enum(['EN', 'SW']).optional(),

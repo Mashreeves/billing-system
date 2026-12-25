@@ -100,6 +100,7 @@ export function NotificationsPage() {
       orig.receiptsEnabled !== draft.receiptsEnabled ||
       orig.expiryRemindersEnabled !== draft.expiryRemindersEnabled ||
       orig.expiryReminderMinutes !== draft.expiryReminderMinutes ||
+      orig.expirySmsEnabled !== draft.expirySmsEnabled ||
       orig.otpEnabled !== draft.otpEnabled ||
       orig.tetherWarningsEnabled !== draft.tetherWarningsEnabled
     );
@@ -118,6 +119,7 @@ export function NotificationsPage() {
             receiptsEnabled: draft.receiptsEnabled,
             expiryRemindersEnabled: draft.expiryRemindersEnabled,
             expiryReminderMinutes: Number(draft.expiryReminderMinutes),
+            expirySmsEnabled: draft.expirySmsEnabled,
             otpEnabled: draft.otpEnabled,
             tetherWarningsEnabled: draft.tetherWarningsEnabled,
           },
@@ -435,6 +437,25 @@ export function NotificationsPage() {
               />
             </label>
 
+            <label className="toggle-card" htmlFor="notif-session-expired">
+              <div>
+                <strong>Session Ended SMS (Buy-Again Link)</strong>
+                <p>Send an SMS with the portal link when a customer&apos;s WiFi time ends.</p>
+              </div>
+              <input
+                id="notif-session-expired"
+                type="checkbox"
+                className="toggle-input"
+                checked={draft.expirySmsEnabled}
+                disabled={!isOwner || !draft.smsEnabled}
+                onChange={(e) =>
+                  setDraft((prev) =>
+                    prev ? { ...prev, expirySmsEnabled: e.target.checked } : prev,
+                  )
+                }
+              />
+            </label>
+
             <label className="toggle-card" htmlFor="notif-otp">
               <div>
                 <strong>Device-Switch One-Time Codes (OTP)</strong>
@@ -597,7 +618,9 @@ export function NotificationsPage() {
             >
               <option value="">All Types</option>
               <option value="RECEIPT">Receipt</option>
+              <option value="VOUCHER_CODE">Voucher Code</option>
               <option value="EXPIRY_REMINDER">Expiry Reminder</option>
+              <option value="SESSION_EXPIRED">Session Ended</option>
               <option value="DEVICE_SWITCH_OTP">Device-Switch OTP</option>
               <option value="TETHER_WARNING">Tether Warning</option>
               <option value="TEST">Test SMS</option>

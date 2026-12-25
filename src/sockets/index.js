@@ -2,6 +2,7 @@ import { Server } from 'socket.io';
 import { z } from 'zod';
 import { config } from '../config/index.js';
 import { logger } from '../lib/logger.js';
+import { normalizeMacAddress } from '../lib/normalizers.js';
 import { prisma } from '../lib/prisma.js';
 import {
   ADMIN_SESSION_COOKIE,
@@ -21,9 +22,21 @@ export function transactionRoom(transactionId) {
   return transactionId;
 }
 
+// Per-device MAC room so open portals on an ACTIVE session receive live expiry/disconnect events.
+export function deviceRoom(macAddress) {
+  const normalized = normalizeMacAddress(macAddress);
+  return normalized ? `mac:${normalized}` : null;
+}
+
 function extractTransactionId(payload) {
   if (typeof payload === 'string') return payload;
   if (payload && typeof payload === 'object') return payload.transactionId;
+  return undefined;
+}
+
+function extractMac(payload) {
+  if (typeof payload === 'string') return payload;
+  if (payload && typeof payload === 'object') return payload.mac || payload.macAddress;
   return undefined;
 }
 
@@ -147,10 +160,33 @@ export function initSocketServer(
       if (typeof ack === 'function') ack({ ok: true, room: ADMIN_LIVE_ROOM });
     }
 
+    function handleDeviceSubscribe(payload, ack) {
+      const room = deviceRoom(extractMac(payload));
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Invalid MAC address' });
+        return;
+      }
+      socket.join(room);
+      log.debug({ socketId: socket.id, room }, 'Socket subscribed to device room');
+      if (typeof ack === 'function') ack({ ok: true, room });
+    }
+
+    function handleDeviceUnsubscribe(payload, ack) {
+      const room = deviceRoom(extractMac(payload));
+      if (!room) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'Invalid MAC address' });
+        return;
+      }
+      socket.leave(room);
+      if (typeof ack === 'function') ack({ ok: true, room });
+    }
+
     socket.on('transaction:subscribe', handleSubscribe);
     socket.on('subscribe', handleSubscribe);
     socket.on('transaction:unsubscribe', handleUnsubscribe);
     socket.on('unsubscribe', handleUnsubscribe);
+    socket.on('device:subscribe', handleDeviceSubscribe);
+    socket.on('device:unsubscribe', handleDeviceUnsubscribe);
     socket.on('admin:subscribe', handleAdminSubscribe);
     socket.on('admin:unsubscribe', handleAdminUnsubscribe);
 
@@ -168,6 +204,13 @@ export function createRealtimeEmitter(getIo = () => ioInstance) {
     const io = typeof getIo === 'function' ? getIo() : getIo;
     if (!io || !transactionId) return;
     io.to(transactionRoom(transactionId)).emit(event, data);
+  }
+
+  function emitToDevice(macAddress, event, data) {
+    const io = typeof getIo === 'function' ? getIo() : getIo;
+    const room = deviceRoom(macAddress);
+    if (!io || !room) return;
+    io.to(room).emit(event, data);
   }
 
   function emitAdminUpdate(payload = {}) {
@@ -198,10 +241,22 @@ export function createRealtimeEmitter(getIo = () => ioInstance) {
     },
     emitSessionExpired(transactionId, payload) {
       emitToTransaction(transactionId, 'session:expired', payload);
-      emitAdminUpdate({ reason: 'session-expired', transactionId, sessionId: payload?.sessionId });
+      if (payload?.macAddress) {
+        emitToDevice(payload.macAddress, 'session:expired', payload);
+      }
+      emitAdminUpdate({
+        reason: 'session-expired',
+        transactionId,
+        sessionId: payload?.sessionId,
+        status: payload?.status || 'EXPIRED',
+        endedReason: payload?.reason || null,
+      });
     },
     emitSessionTether(transactionId, payload) {
       emitToTransaction(transactionId, 'session:tether', payload);
+      if (payload?.macAddress) {
+        emitToDevice(payload.macAddress, 'session:tether', payload);
+      }
       emitAdminUpdate({
         reason: 'session-tether',
         transactionId,

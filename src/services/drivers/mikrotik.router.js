@@ -78,22 +78,26 @@ function withTimeout(promise, timeoutMs, label = 'RouterOS API operation') {
 }
 
 /**
- * Convert minutes to native MikroTik RouterOS duration syntax (e.g. 60 -> "1h",
- * 90 -> "1h30m", 1440 -> "1d", 10080 -> "7d") so RouterOS enforces limit-uptime directly.
+ * Convert minutes (plus optional extraSeconds grace) to native MikroTik RouterOS
+ * duration syntax (e.g. 60 -> "1h", 90 -> "1h30m", 1440 -> "1d", 60 + 30s -> "1h30s")
+ * so RouterOS enforces limit-uptime directly.
  */
-export function formatRouterOsDuration(durationMinutes) {
+export function formatRouterOsDuration(durationMinutes, extraSeconds = 0) {
   if (!Number.isInteger(durationMinutes) || durationMinutes < 1) {
     throw new Error('durationMinutes must be a positive integer');
   }
 
-  const days = Math.floor(durationMinutes / 1440);
-  const hours = Math.floor((durationMinutes % 1440) / 60);
-  const minutes = durationMinutes % 60;
+  const totalSeconds = durationMinutes * 60 + Math.max(0, Math.floor(Number(extraSeconds) || 0));
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
 
   let out = '';
   if (days > 0) out += `${days}d`;
   if (hours > 0) out += `${hours}h`;
   if (minutes > 0) out += `${minutes}m`;
+  if (seconds > 0) out += `${seconds}s`;
   return out;
 }
 
@@ -325,11 +329,13 @@ export function createMikrotikRouter({
 
   async function disconnectActiveEntries(conn, { username, macAddress }) {
     const activeById = new Map();
+    const discoveredIps = new Set();
 
     if (username) {
       const byUser = await conn.write('/ip/hotspot/active/print', [`?user=${username}`]);
       for (const entry of byUser || []) {
         if (entry['.id']) activeById.set(entry['.id'], entry);
+        if (entry.address) discoveredIps.add(String(entry.address).trim());
       }
     }
 
@@ -337,6 +343,7 @@ export function createMikrotikRouter({
       const byMac = await conn.write('/ip/hotspot/active/print', [`?mac-address=${macAddress}`]);
       for (const entry of byMac || []) {
         if (entry['.id']) activeById.set(entry['.id'], entry);
+        if (entry.address) discoveredIps.add(String(entry.address).trim());
       }
     }
 
@@ -352,7 +359,46 @@ export function createMikrotikRouter({
       }
     }
 
-    return removedCount;
+    return { removedCount, discoveredIps: [...discoveredIps] };
+  }
+
+  /**
+   * Drop established conntrack TCP/UDP streams for the device's IP(s) so ongoing
+   * video/audio/streaming sessions terminate immediately on expiry or revocation.
+   * Best-effort: never breaks revokeAccess if the API user lacks firewall read/write rights.
+   */
+  async function dropTrackedConnections(conn, ipAddresses = []) {
+    const uniqueIps = [...new Set(ipAddresses.filter(Boolean).map((ip) => String(ip).trim()))];
+    if (uniqueIps.length === 0) return 0;
+
+    try {
+      const allConns = (await conn.write('/ip/firewall/connection/print')) || [];
+      let droppedCount = 0;
+      for (const row of allConns) {
+        if (!row?.['.id']) continue;
+        const src = String(row['src-address'] || '');
+        const replyDst = String(row['reply-dst-address'] || '');
+        const matchesDevice = uniqueIps.some(
+          (ip) => src === ip || src.startsWith(`${ip}:`) || replyDst === ip || replyDst.startsWith(`${ip}:`),
+        );
+        if (!matchesDevice) continue;
+        try {
+          await conn.write('/ip/firewall/connection/remove', [`=.id=${row['.id']}`]);
+          droppedCount += 1;
+        } catch (err) {
+          if (!isNoSuchItemError(err)) {
+            log.debug({ err: err.message, ip: uniqueIps[0] }, 'Ignored error removing tracked firewall connection');
+          }
+        }
+      }
+      return droppedCount;
+    } catch (error) {
+      log.debug(
+        { err: error.message, ipCount: uniqueIps.length },
+        'Could not flush /ip/firewall/connection entries (continuing after hotspot revoke)',
+      );
+      return 0;
+    }
   }
 
   return {
@@ -365,6 +411,7 @@ export function createMikrotikRouter({
       ipAddress = null,
       profileName,
       durationMinutes,
+      graceSeconds = 0,
       dataLimitMb = null,
       maxDevices = 1,
       comment = '',
@@ -372,7 +419,7 @@ export function createMikrotikRouter({
       return withConnection(
         async (conn) => {
           const sharedUsers = Math.max(1, Number(maxDevices) || 1);
-          const limitUptime = formatRouterOsDuration(durationMinutes);
+          const limitUptime = formatRouterOsDuration(durationMinutes, graceSeconds);
 
           // Enforce package maxDevices (default shared-users=1) on the RouterOS user profile.
           if (profileName) {
@@ -498,13 +545,14 @@ export function createMikrotikRouter({
       );
     },
 
-    async revokeAccess({ routerUserId = null, username, macAddress = null }) {
+    async revokeAccess({ routerUserId = null, username, macAddress = null, ipAddress = null }) {
       return withConnection(
         async (conn) => {
-          const disconnectedActiveCount = await disconnectActiveEntries(conn, {
-            username,
-            macAddress,
-          });
+          const { removedCount: disconnectedActiveCount, discoveredIps } =
+            await disconnectActiveEntries(conn, {
+              username,
+              macAddress,
+            });
 
           const existing = await findUserByNameOrId(conn, { routerUserId, username });
           let removedUser = false;
@@ -520,14 +568,25 @@ export function createMikrotikRouter({
             }
           }
 
+          const targetIps = [...discoveredIps, ...(ipAddress ? [ipAddress] : [])];
+          const droppedConnectionsCount =
+            targetIps.length > 0 ? await dropTrackedConnections(conn, targetIps) : 0;
+
           log.info(
-            { username, macAddress, disconnectedActiveCount, removedUser },
+            {
+              username,
+              macAddress,
+              disconnectedActiveCount,
+              removedUser,
+              droppedConnectionsCount,
+            },
             'Revoked MikroTik hotspot access',
           );
 
           return {
             disconnectedActiveCount,
             removedUser,
+            droppedConnectionsCount,
           };
         },
         { label: 'revokeAccess' },
@@ -619,7 +678,7 @@ export function createMikrotikRouter({
             ]);
           }
 
-          const disconnectedActiveCount = await disconnectActiveEntries(conn, {
+          const { removedCount: disconnectedActiveCount } = await disconnectActiveEntries(conn, {
             username: resolvedUsername,
             macAddress,
           });
@@ -699,6 +758,27 @@ export function createMikrotikRouter({
           };
         },
         { label: 'resumeUser' },
+      );
+    },
+
+    async listHotspotUsers() {
+      return withConnection(
+        async (conn) => {
+          const rows = await conn.write('/ip/hotspot/user/print');
+          return (rows || []).map((row) => ({
+            id: row['.id'] || null,
+            name: row.name || null,
+            macAddress: row['mac-address'] ? normalizeMacAddress(row['mac-address']) : null,
+            profile: row.profile ?? null,
+            limitUptime: row['limit-uptime'] ?? null,
+            limitBytesTotal: row['limit-bytes-total'] ? Number(row['limit-bytes-total']) : null,
+            bytesIn: Number(row['bytes-in'] ?? 0),
+            bytesOut: Number(row['bytes-out'] ?? 0),
+            disabled: row.disabled === 'true' || row.disabled === true,
+            comment: row.comment ?? '',
+          }));
+        },
+        { label: 'listHotspotUsers' },
       );
     },
 

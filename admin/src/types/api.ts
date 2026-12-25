@@ -668,7 +668,9 @@ export interface FlaggedSessionRow {
 
 export type SmsCategory =
   | 'RECEIPT'
+  | 'VOUCHER_CODE'
   | 'EXPIRY_REMINDER'
+  | 'SESSION_EXPIRED'
   | 'DEVICE_SWITCH_OTP'
   | 'TETHER_WARNING'
   | 'TEST';
@@ -684,6 +686,7 @@ export interface NotificationSettings {
   receiptsEnabled: boolean;
   expiryRemindersEnabled: boolean;
   expiryReminderMinutes: number;
+  expirySmsEnabled: boolean;
   otpEnabled: boolean;
   tetherWarningsEnabled: boolean;
   updatedByAdminId: string | null;

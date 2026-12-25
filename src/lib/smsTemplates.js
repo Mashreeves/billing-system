@@ -193,6 +193,18 @@ export function getSmsTemplateCatalog(brand = 'WiFi Hotspot') {
       }),
     },
     {
+      category: 'SESSION_EXPIRED',
+      label: 'Session Ended (Buy Again)',
+      en: renderSmsTemplate('SESSION_EXPIRED', 'EN', {
+        brand,
+        portalUrl: 'https://wifi.example.com/portal',
+      }),
+      sw: renderSmsTemplate('SESSION_EXPIRED', 'SW', {
+        brand,
+        portalUrl: 'https://wifi.example.com/portal',
+      }),
+    },
+    {
       category: 'DEVICE_SWITCH_OTP',
       label: 'Device-Switch OTP',
       en: renderSmsTemplate('DEVICE_SWITCH_OTP', 'EN', {

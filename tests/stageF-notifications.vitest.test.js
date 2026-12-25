@@ -87,7 +87,8 @@ describe('Stage F: SMS Templates (EN & SW) & Africa\'s Talking Provider', () => 
     expect(swTether).toContain('45');
 
     const catalog = getSmsTemplateCatalog('FastNet');
-    expect(catalog).toHaveLength(4);
+    expect(catalog).toHaveLength(5);
+    expect(catalog.some((c) => c.category === 'SESSION_EXPIRED')).toBe(true);
     expect(catalog.every((c) => c.en.length > 10 && c.sw.length > 10)).toBe(true);
   });
 
@@ -684,7 +685,7 @@ describe('Stage F: Notification Flows, Non-Blocking Provisioning, Expiry Reminde
     });
     expect(staffGet.status).toBe(200);
     const staffJson = await staffGet.json();
-    expect(staffJson.data.templates).toHaveLength(4);
+    expect(staffJson.data.templates).toHaveLength(5);
     expect(staffJson.data.provider.provider).toBe('log');
 
     // STAFF cannot mutate notification settings -> 403

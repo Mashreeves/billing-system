@@ -162,6 +162,7 @@ export function createTetherMonitorProcessor({
 
       // Race condition protection: NEVER re-enable a session that expired or was revoked while suspended.
       if (isTerminal) {
+        const justExpired = session.status === 'ACTIVE' && isExpired;
         await prismaClient.session.update({
           where: { id: session.id },
           data: {
@@ -169,11 +170,29 @@ export function createTetherMonitorProcessor({
             tetherSuspendedAt: null,
             tetherSuspendedUntil: null,
             isOnline: false,
-            ...(session.status === 'ACTIVE' && isExpired
-              ? { status: 'EXPIRED', endedAt: session.expiresAt }
+            ...(justExpired
+              ? { status: 'EXPIRED', endedAt: session.expiresAt, endedReason: 'TIME_EXPIRED' }
               : {}),
           },
         });
+        if (justExpired && prismaClient.voucher?.updateMany) {
+          await prismaClient.voucher
+            .updateMany({
+              where: { boundSessionId: session.id, status: { in: ['ACTIVE', 'REDEEMED'] } },
+              data: { status: 'EXPIRED' },
+            })
+            .catch(() => {});
+        }
+        if (justExpired && realtime?.emitSessionExpired) {
+          realtime.emitSessionExpired(session.transactionId, {
+            transactionId: session.transactionId || null,
+            sessionId: session.id,
+            macAddress: session.macAddress || null,
+            status: 'EXPIRED',
+            reason: 'TIME_EXPIRED',
+            endedAt: session.expiresAt || now,
+          });
+        }
         summary.expiredWhileSuspendedCount += 1;
         log.info(
           { sessionId: session.id, status: session.status, isExpired },

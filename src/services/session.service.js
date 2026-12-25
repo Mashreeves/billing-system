@@ -10,6 +10,7 @@ import { logger } from '../lib/logger.js';
 import { normalizeKenyanPhone } from '../lib/normalizers.js';
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
+import { invalidateDashboardCache } from '../lib/redis.js';
 import { extractVoucherLast4, maskVoucherLast4 } from '../lib/voucherCrypto.js';
 import { jobQueues } from '../jobs/queues.js';
 import { realtimeEvents } from '../sockets/index.js';
@@ -26,6 +27,12 @@ const TETHER_NOTICE_TEXT = 'Hotspot sharing detected. Turn it off to reconnect.'
 function computeRemainingSeconds(expiresAt, now = new Date()) {
   if (!expiresAt) return null;
   return Math.max(0, Math.floor((new Date(expiresAt).getTime() - now.getTime()) / 1000));
+}
+
+function isSessionTimeExpired(session, now = new Date(), graceSeconds = 0) {
+  if (!session?.expiresAt) return false;
+  const graceMs = Math.max(0, Number(graceSeconds) || 0) * 1000;
+  return new Date(session.expiresAt).getTime() + graceMs <= now.getTime();
 }
 
 function hashSwitchOtp(challengeId, code) {
@@ -85,6 +92,8 @@ export function createSessionService({
   sms = smsService,
   notifications = null,
   pricing = null,
+  invalidateCache = invalidateDashboardCache,
+  expiryConfig = config.expiry,
   switchConfig = config.deviceSwitch,
   portalConfig = config.portal,
   mpesaConfig = config.mpesa,
@@ -93,12 +102,195 @@ export function createSessionService({
   const effectiveManager = manager || (router === routerService ? routerManager : null);
   const resolvedNotifications =
     notifications || (sms === smsService && prismaClient === prisma ? defaultNotificationService : null);
+  const effectiveGraceSeconds = () =>
+    Math.max(0, Number(expiryConfig?.graceSeconds ?? config.expiry?.graceSeconds ?? 0));
 
   async function resolveSessionRouter(routerId) {
     if (routerId && effectiveManager?.getRouterById) {
       return effectiveManager.getRouterById(routerId);
     }
     return router;
+  }
+
+  /**
+   * Idempotent automatic disconnect & expiry handler (Stage C — Requirement 4):
+   *   1. Removes hotspot user & active entry on the router and drops existing connections.
+   *   2. Marks Session EXPIRED (`isOnline=false`, `endedAt`, `endedReason`) atomically.
+   *   3. Marks linked active/redeemed Voucher(s) EXPIRED.
+   *   4. Invalidates dashboard aggregate cache so live KPIs update immediately.
+   *   5. Emits Socket.IO `session:expired` to BOTH the transaction room AND device MAC room
+   *      (plus `admin:metrics:updated`).
+   *   6. Sends optional EN/SW expiry SMS once (non-blocking, switchable in NotificationSettings).
+   */
+  async function expireSession(sessionOrId, { reason = 'TIME_EXPIRED', now = new Date() } = {}) {
+    let session = typeof sessionOrId === 'string' ? null : sessionOrId;
+    const sessionId = typeof sessionOrId === 'string' ? sessionOrId : session?.id;
+    if (!sessionId) return { expired: false, alreadyEnded: true };
+
+    if (!session && prismaClient.session?.findUnique) {
+      session = await prismaClient.session.findUnique({
+        where: { id: sessionId },
+        include: {
+          customer: { select: { id: true, phone: true } },
+          transaction: { select: { id: true, phone: true } },
+          package: { select: { id: true, code: true, name: true } },
+        },
+      });
+    }
+    if (!session) return { expired: false, alreadyEnded: true, sessionId };
+    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
+      return { expired: false, alreadyEnded: true, sessionId: session.id, status: session.status };
+    }
+
+    let routerCleanupError = null;
+    let routerResult = null;
+    try {
+      const targetRouter = await resolveSessionRouter(session.routerId);
+      routerResult = await targetRouter.revokeAccess({
+        routerUserId: session.routerUserId,
+        username: session.routerUsername,
+        macAddress: session.macAddress,
+        ipAddress: session.ipAddress || null,
+      });
+    } catch (error) {
+      routerCleanupError = error;
+      log.warn(
+        { err: error.message, sessionId: session.id, username: session.routerUsername },
+        'Failed to disconnect expired user from router (DB expiry proceeds; router-sync will sweep)',
+      );
+    }
+
+    const endedAt =
+      reason === 'TIME_EXPIRED' && session.expiresAt && new Date(session.expiresAt) <= now
+        ? new Date(session.expiresAt)
+        : now;
+
+    // Atomically transition ACTIVE -> EXPIRED so concurrent workers never double-fire SMS or events.
+    let transitioned = true;
+    const updateData = {
+      status: 'EXPIRED',
+      isOnline: false,
+      isSuspendedForTether: false,
+      tetherSuspendedAt: null,
+      tetherSuspendedUntil: null,
+      endedAt,
+      endedReason: reason,
+    };
+
+    if (prismaClient.session?.updateMany) {
+      const claim = await prismaClient.session.updateMany({
+        where: { id: session.id, status: { notIn: ['EXPIRED', 'REVOKED'] } },
+        data: updateData,
+      });
+      if (claim && typeof claim.count === 'number' && claim.count === 0) {
+        transitioned = false;
+      }
+    } else if (prismaClient.session?.update) {
+      await prismaClient.session.update({
+        where: { id: session.id },
+        data: updateData,
+      });
+    }
+
+    // Expire every linked voucher (both PAYMENT bound vouchers and redeemed ADMIN_BATCH voucher).
+    if (prismaClient.voucher?.updateMany) {
+      const voucherOr = [{ boundSessionId: session.id }];
+      if (session.voucherId) voucherOr.push({ id: session.voucherId });
+      await prismaClient.voucher
+        .updateMany({
+          where: {
+            OR: voucherOr,
+            status: { in: ['ACTIVE', 'REDEEMED'] },
+          },
+          data: { status: 'EXPIRED' },
+        })
+        .catch((err) => {
+          log.warn({ err: err.message, sessionId: session.id }, 'Failed to mark linked vouchers EXPIRED');
+        });
+    }
+
+    if (!transitioned) {
+      return {
+        expired: false,
+        alreadyEnded: true,
+        sessionId: session.id,
+        status: 'EXPIRED',
+        routerCleanupError,
+      };
+    }
+
+    if (typeof invalidateCache === 'function') {
+      await invalidateCache().catch(() => {});
+    }
+
+    realtime.emitSessionExpired(session.transactionId, {
+      transactionId: session.transactionId || null,
+      sessionId: session.id,
+      macAddress: session.macAddress || null,
+      status: 'EXPIRED',
+      reason,
+      endedAt,
+      packageName: session.package?.name || null,
+    });
+
+    // Optional expiry SMS (EN & SW, switchable via NotificationSettings.expirySmsEnabled, non-blocking).
+    let expirySms = null;
+    if (resolvedNotifications?.sendSessionExpiredSms) {
+      try {
+        let targetPhone = session.customer?.phone || session.transaction?.phone || null;
+        if (!targetPhone && prismaClient.session?.findUnique) {
+          const withPhones = await prismaClient.session
+            .findUnique({
+              where: { id: session.id },
+              select: {
+                customer: { select: { phone: true } },
+                transaction: { select: { phone: true } },
+              },
+            })
+            .catch(() => null);
+          targetPhone = withPhones?.customer?.phone || withPhones?.transaction?.phone || null;
+        }
+
+        if (targetPhone) {
+          let canSendSms = true;
+          if (prismaClient.session?.updateMany) {
+            const smsClaim = await prismaClient.session
+              .updateMany({
+                where: { id: session.id, expirySmsSentAt: null },
+                data: { expirySmsSentAt: now },
+              })
+              .catch(() => ({ count: 1 }));
+            if (smsClaim && typeof smsClaim.count === 'number' && smsClaim.count === 0) {
+              canSendSms = false;
+            }
+          }
+          if (canSendSms) {
+            expirySms = await resolvedNotifications.sendSessionExpiredSms({
+              session,
+              phone: targetPhone,
+              portalUrl: portalConfig?.publicUrl || config.portal.publicUrl,
+            });
+          }
+        }
+      } catch (smsErr) {
+        log.warn(
+          { err: smsErr.message, sessionId: session.id },
+          'Optional expiry SMS failed (never blocks session disconnect)',
+        );
+      }
+    }
+
+    return {
+      expired: true,
+      alreadyEnded: false,
+      sessionId: session.id,
+      status: 'EXPIRED',
+      reason,
+      endedAt,
+      routerCleanupError,
+      droppedConnectionsCount: routerResult?.droppedConnectionsCount ?? 0,
+      expirySms,
+    };
   }
 
   const resolvedPricing =
@@ -228,6 +420,7 @@ export function createSessionService({
         ipAddress: session.ipAddress,
         profileName: session.routerProfileName,
         durationMinutes: session.durationMinutes,
+        graceSeconds: effectiveGraceSeconds(),
         dataLimitMb: session.package?.dataLimitMb ?? null,
         maxDevices: Math.max(1, Number(session.package?.maxDevices ?? 1)),
         comment: `session:${session.id}|tx:${session.transactionId}`,
@@ -311,19 +504,11 @@ export function createSessionService({
     }
 
     const now = new Date();
-    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: {
-          status: 'EXPIRED',
-          endedAt: session.expiresAt,
-        },
-      });
-      realtime.emitSessionExpired(session.transactionId, {
-        transactionId: session.transactionId,
-        sessionId: session.id,
-        status: 'EXPIRED',
-      });
+    if (
+      session.status === 'ACTIVE' &&
+      isSessionTimeExpired(session, now, effectiveGraceSeconds())
+    ) {
+      await expireSession(session, { reason: 'TIME_EXPIRED', now });
       return null;
     }
 
@@ -366,17 +551,21 @@ export function createSessionService({
       },
     });
 
+    let recentlyExpired = null;
+
     if (session) {
-      if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-        await prismaClient.session.update({
-          where: { id: session.id },
-          data: { status: 'EXPIRED', endedAt: session.expiresAt },
-        });
-        realtime.emitSessionExpired(session.transactionId, {
-          transactionId: session.transactionId,
+      if (
+        session.status === 'ACTIVE' &&
+        isSessionTimeExpired(session, now, effectiveGraceSeconds())
+      ) {
+        const expResult = await expireSession(session, { reason: 'TIME_EXPIRED', now });
+        recentlyExpired = {
           sessionId: session.id,
-          status: 'EXPIRED',
-        });
+          endedAt: expResult?.endedAt || session.expiresAt || now,
+          expiresAt: session.expiresAt || null,
+          reason: 'TIME_EXPIRED',
+          packageName: session.package?.name || null,
+        };
       } else if (session.status === 'ACTIVE') {
         let maskedVoucherCode = null;
         if (prismaClient.voucher?.findFirst) {
@@ -544,6 +733,41 @@ export function createSessionService({
       }
     }
 
+    if (!recentlyExpired && prismaClient.session?.findFirst) {
+      const cutoff24h = new Date(now.getTime() - 24 * 60 * 60_000);
+      const latestEnded = await prismaClient.session
+        .findFirst({
+          where: {
+            macAddress,
+            status: 'EXPIRED',
+          },
+          orderBy: { createdAt: 'desc' },
+          include: {
+            package: { select: { name: true } },
+          },
+        })
+        .catch(() => null);
+      const endedTs = latestEnded?.endedAt || latestEnded?.expiresAt || null;
+      if (latestEnded && (!endedTs || new Date(endedTs) >= cutoff24h)) {
+        recentlyExpired = {
+          sessionId: latestEnded.id,
+          endedAt: latestEnded.endedAt || latestEnded.expiresAt || null,
+          expiresAt: latestEnded.expiresAt || null,
+          reason: latestEnded.endedReason || 'TIME_EXPIRED',
+          packageName: latestEnded.package?.name || null,
+        };
+      }
+    }
+
+    if (recentlyExpired) {
+      return {
+        state: 'EXPIRED',
+        expiredSession: recentlyExpired,
+        session: null,
+        transaction: null,
+      };
+    }
+
     return {
       state: 'NONE',
       session: null,
@@ -625,11 +849,11 @@ export function createSessionService({
             if (!fallbackExpiredOrRevoked) fallbackExpiredOrRevoked = tx;
             continue;
           }
-          if (sess.status === 'ACTIVE' && sess.expiresAt && new Date(sess.expiresAt) <= now) {
-            await prismaClient.session.update({
-              where: { id: sess.id },
-              data: { status: 'EXPIRED', endedAt: sess.expiresAt },
-            });
+          if (
+            sess.status === 'ACTIVE' &&
+            isSessionTimeExpired(sess, now, effectiveGraceSeconds())
+          ) {
+            await expireSession(sess, { reason: 'TIME_EXPIRED', now });
             if (!fallbackExpiredOrRevoked) fallbackExpiredOrRevoked = tx;
             continue;
           }
@@ -694,13 +918,11 @@ export function createSessionService({
       }
       if (
         session.status === 'EXPIRED' ||
-        (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now)
+        (session.status === 'ACTIVE' &&
+          isSessionTimeExpired(session, now, effectiveGraceSeconds()))
       ) {
         if (session.status === 'ACTIVE') {
-          await prismaClient.session.update({
-            where: { id: session.id },
-            data: { status: 'EXPIRED', endedAt: session.expiresAt },
-          });
+          await expireSession(session, { reason: 'TIME_EXPIRED', now });
         }
         throw new AppError('This WiFi pass has already expired.', {
           statusCode: 409,
@@ -838,11 +1060,11 @@ export function createSessionService({
       throw new ConflictError('This WiFi session has already expired or been revoked');
     }
 
-    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: { status: 'EXPIRED', endedAt: session.expiresAt },
-      });
+    if (
+      session.status === 'ACTIVE' &&
+      isSessionTimeExpired(session, now, effectiveGraceSeconds())
+    ) {
+      await expireSession(session, { reason: 'TIME_EXPIRED', now });
       throw new AppError('This WiFi session has already expired.', {
         statusCode: 409,
         code: 'SESSION_EXPIRED',
@@ -1071,11 +1293,11 @@ export function createSessionService({
     if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
       throw new ConflictError('This WiFi session has already expired or been revoked');
     }
-    if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: { status: 'EXPIRED', endedAt: session.expiresAt },
-      });
+    if (
+      session.status === 'ACTIVE' &&
+      isSessionTimeExpired(session, now, effectiveGraceSeconds())
+    ) {
+      await expireSession(session, { reason: 'TIME_EXPIRED', now });
       throw new AppError('This WiFi session has already expired.', {
         statusCode: 409,
         code: 'SESSION_EXPIRED',
@@ -1303,14 +1525,8 @@ export function createSessionService({
       };
     }
 
-    if (session.expiresAt && new Date(session.expiresAt) <= now) {
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: {
-          status: 'EXPIRED',
-          endedAt: session.expiresAt,
-        },
-      });
+    if (session.expiresAt && isSessionTimeExpired(session, now, effectiveGraceSeconds())) {
+      await expireSession(session, { reason: 'TIME_EXPIRED', now });
       throw new ConflictError('This WiFi session has expired');
     }
 
@@ -1395,6 +1611,7 @@ export function createSessionService({
       routerUserId: session.routerUserId,
       username: session.routerUsername,
       macAddress: session.macAddress,
+      ipAddress: session.ipAddress || null,
     });
 
     const endedAt = new Date();
@@ -1408,14 +1625,30 @@ export function createSessionService({
         tetherSuspendedAt: null,
         tetherSuspendedUntil: null,
         endedAt,
+        endedReason: 'REVOKED',
         ...(cleanReason ? { revokeReason: cleanReason } : {}),
       },
     });
 
+    if (prismaClient.voucher?.updateMany) {
+      await prismaClient.voucher
+        .updateMany({
+          where: { boundSessionId: session.id, source: 'PAYMENT', status: 'ACTIVE' },
+          data: { status: 'REVOKED', revokedAt: endedAt, revokedReason: cleanReason || 'Session revoked' },
+        })
+        .catch(() => {});
+    }
+
+    if (typeof invalidateCache === 'function') {
+      await invalidateCache().catch(() => {});
+    }
+
     realtime.emitSessionExpired(session.transactionId, {
       transactionId: session.transactionId,
       sessionId: session.id,
+      macAddress: session.macAddress || null,
       status: 'REVOKED',
+      reason: 'REVOKED',
       endedAt,
     });
 
@@ -1439,57 +1672,36 @@ export function createSessionService({
     batchSize = 100,
     stuckProvisioningAgeMs = 60_000,
     maxAutoRecoveryAttempts = 5,
+    now = new Date(),
   } = {}) {
-    const now = new Date();
+    const graceMs = effectiveGraceSeconds() * 1000;
+    const expiryCutoff = new Date(now.getTime() - graceMs);
 
     const expiredSessions = await prismaClient.session.findMany({
       where: {
         status: 'ACTIVE',
-        expiresAt: { lte: now },
+        expiresAt: { lte: expiryCutoff },
       },
       take: batchSize,
       orderBy: { expiresAt: 'asc' },
+      include: {
+        customer: { select: { id: true, phone: true } },
+        transaction: { select: { id: true, phone: true } },
+        package: { select: { id: true, code: true, name: true } },
+      },
     });
 
     let expiredCount = 0;
     let routerCleanupErrors = 0;
 
     for (const session of expiredSessions) {
-      try {
-        const targetRouter = await resolveSessionRouter(session.routerId);
-        await targetRouter.revokeAccess({
-          routerUserId: session.routerUserId,
-          username: session.routerUsername,
-          macAddress: session.macAddress,
-        });
-      } catch (error) {
-        // Router cleanup is best-effort because MikroTik limit-uptime already cut off traffic.
+      const outcome = await expireSession(session, { reason: 'TIME_EXPIRED', now });
+      if (outcome?.routerCleanupError) {
         routerCleanupErrors += 1;
-        log.warn(
-          { err: error, sessionId: session.id, username: session.routerUsername },
-          'Failed to clean expired user from router during reconciliation',
-        );
       }
-
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: {
-          status: 'EXPIRED',
-          isOnline: false,
-          isSuspendedForTether: false,
-          tetherSuspendedAt: null,
-          tetherSuspendedUntil: null,
-          endedAt: session.expiresAt ?? now,
-        },
-      });
-
-      realtime.emitSessionExpired(session.transactionId, {
-        transactionId: session.transactionId,
-        sessionId: session.id,
-        status: 'EXPIRED',
-      });
-
-      expiredCount += 1;
+      if (outcome?.expired) {
+        expiredCount += 1;
+      }
     }
 
     const stuckCutoff = new Date(now.getTime() - stuckProvisioningAgeMs);
@@ -1532,6 +1744,7 @@ export function createSessionService({
 
   return {
     evaluateSwitchEligibility,
+    expireSession,
     provisionSession,
     getCurrentSessionByMac,
     getPortalDeviceStatus,

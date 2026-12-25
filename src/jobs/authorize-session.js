@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Worker } from 'bullmq';
+import { config } from '../config/index.js';
 import { NotFoundError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
@@ -173,6 +174,7 @@ export function createAuthorizeSessionProcessor({
         ipAddress: transaction.ipAddress || existingActiveForAddTime.ipAddress,
         profileName: existingActiveForAddTime.routerProfileName,
         durationMinutes: effectiveRemainingMinutes,
+        graceSeconds: config.expiry?.graceSeconds || 0,
         dataLimitMb: transaction.package?.dataLimitMb ?? null,
         maxDevices: Math.max(1, Number(transaction.package?.maxDevices ?? 1)),
         comment: `session:${existingActiveForAddTime.id}|tx:${transaction.id}|add-time`,
@@ -185,6 +187,7 @@ export function createAuthorizeSessionProcessor({
           durationMinutes: newTotalDurationMinutes,
           routerUserId: routerResult.routerUserId ?? existingActiveForAddTime.routerUserId,
           expiryReminderSentAt: null,
+          expirySmsSentAt: null,
           provisionError: null,
         },
       });
@@ -326,6 +329,7 @@ export function createAuthorizeSessionProcessor({
         ipAddress: session.ipAddress,
         profileName: session.routerProfileName,
         durationMinutes: session.durationMinutes,
+        graceSeconds: config.expiry?.graceSeconds || 0,
         dataLimitMb: transaction.package?.dataLimitMb ?? null,
         maxDevices: Math.max(1, Number(transaction.package?.maxDevices ?? 1)),
         comment: `session:${session.id}|tx:${transaction.id}`,

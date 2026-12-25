@@ -19,6 +19,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS = Object.freeze({
   receiptsEnabled: true,
   expiryRemindersEnabled: true,
   expiryReminderMinutes: config.sms?.expiryReminderMinutes ?? 10,
+  expirySmsEnabled: false,
   otpEnabled: true,
   tetherWarningsEnabled: Boolean(config.tether?.notifySms),
   updatedByAdminId: null,
@@ -37,6 +38,7 @@ function normalizeSettingsRow(row) {
       1,
       Math.min(60, Number(row.expiryReminderMinutes ?? DEFAULT_NOTIFICATION_SETTINGS.expiryReminderMinutes)),
     ),
+    expirySmsEnabled: Boolean(row.expirySmsEnabled),
     otpEnabled: Boolean(row.otpEnabled),
     tetherWarningsEnabled: Boolean(row.tetherWarningsEnabled),
     updatedByAdminId: row.updatedByAdminId ?? null,
@@ -52,8 +54,9 @@ function isCategoryEnabled(settings, category) {
     case 'VOUCHER_CODE':
       return Boolean(settings.receiptsEnabled);
     case 'EXPIRY_REMINDER':
-    case 'SESSION_EXPIRED':
       return Boolean(settings.expiryRemindersEnabled);
+    case 'SESSION_EXPIRED':
+      return Boolean(settings.expirySmsEnabled);
     case 'DEVICE_SWITCH_OTP':
       return Boolean(settings.otpEnabled);
     case 'TETHER_WARNING':
@@ -378,6 +381,48 @@ export function createNotificationService({
   }
 
   /**
+   * Optional SMS sent once when a session ends ("Your WiFi time has ended. Buy a new package: <portal link>").
+   * Switchable via NotificationSettings.expirySmsEnabled (EN & SW). Never throws or blocks disconnect.
+   */
+  async function sendSessionExpiredSms({ session, phone = null, portalUrl = null, language = null }) {
+    const targetPhone = phone || session?.customer?.phone || session?.transaction?.phone || null;
+    if (!targetPhone) {
+      return { sent: false, skipped: true, reason: 'missing_phone' };
+    }
+
+    if (session?.id && prismaClient?.smsNotification?.findFirst) {
+      const alreadySent = await prismaClient.smsNotification
+        .findFirst({
+          where: {
+            sessionId: session.id,
+            category: 'SESSION_EXPIRED',
+            status: 'SENT',
+          },
+          select: { id: true },
+        })
+        .catch(() => null);
+      if (alreadySent) {
+        return { sent: false, skipped: true, reason: 'already_sent' };
+      }
+    }
+
+    const effectivePortalUrl =
+      portalUrl || portalConfig?.publicUrl || config.portal.publicUrl || '';
+
+    return sendNotification({
+      category: 'SESSION_EXPIRED',
+      to: targetPhone,
+      language,
+      transactionId: session?.transactionId || null,
+      sessionId: session?.id || null,
+      throwOnFailure: false,
+      vars: {
+        portalUrl: effectivePortalUrl,
+      },
+    });
+  }
+
+  /**
    * Device-switch one-time code SMS. Redacts the OTP in sms_notifications storage,
    * and throws if delivery fails so the user sees an honest retry message.
    */
@@ -510,6 +555,9 @@ export function createNotificationService({
       ...(patch.expiryReminderMinutes !== undefined
         ? { expiryReminderMinutes: Number(patch.expiryReminderMinutes) }
         : {}),
+      ...(patch.expirySmsEnabled !== undefined
+        ? { expirySmsEnabled: Boolean(patch.expirySmsEnabled) }
+        : {}),
       ...(patch.otpEnabled !== undefined ? { otpEnabled: Boolean(patch.otpEnabled) } : {}),
       ...(patch.tetherWarningsEnabled !== undefined
         ? { tetherWarningsEnabled: Boolean(patch.tetherWarningsEnabled) }
@@ -538,6 +586,7 @@ export function createNotificationService({
           receiptsEnabled: current.receiptsEnabled,
           expiryRemindersEnabled: current.expiryRemindersEnabled,
           expiryReminderMinutes: current.expiryReminderMinutes,
+          expirySmsEnabled: current.expirySmsEnabled,
           otpEnabled: current.otpEnabled,
           tetherWarningsEnabled: current.tetherWarningsEnabled,
         },
@@ -615,6 +664,7 @@ export function createNotificationService({
     sendPaymentReceipt,
     sendVoucherCodeSms,
     sendExpiryReminder,
+    sendSessionExpiredSms,
     sendDeviceSwitchOtp,
     sendTetherWarning,
     sendTestSms,

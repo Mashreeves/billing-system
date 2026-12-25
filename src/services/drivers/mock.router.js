@@ -23,6 +23,7 @@ export function createMockRouter({ log = logger } = {}) {
   const usersByName = new Map();
   const activeByUser = new Map();
   const arpByIp = new Map();
+  const connectionsByIp = new Map(); // Simulated active TCP/UDP conntrack flows per IP
   const tetherSuspects = new Map(); // key: `${list}::${address}`
   const profiles = DEFAULT_MOCK_PROFILES.map((p) => ({ ...p }));
   let nextGrantError = null;
@@ -30,7 +31,12 @@ export function createMockRouter({ log = logger } = {}) {
   function pruneExpiredActiveSessions() {
     const now = Date.now();
     for (const [username, session] of activeByUser.entries()) {
-      if (session.expiresAtMs && now >= session.expiresAtMs) {
+      const timeEnded = Boolean(session.expiresAtMs && now >= session.expiresAtMs);
+      const dataEnded = Boolean(
+        session.limitBytesTotal &&
+          session.bytesIn + session.bytesOut >= session.limitBytesTotal,
+      );
+      if (timeEnded || dataEnded) {
         activeByUser.delete(username);
       }
     }
@@ -64,6 +70,7 @@ export function createMockRouter({ log = logger } = {}) {
       ipAddress = null,
       profileName,
       durationMinutes,
+      graceSeconds = 0,
       dataLimitMb = null,
       maxDevices = 1,
       comment = '',
@@ -77,7 +84,9 @@ export function createMockRouter({ log = logger } = {}) {
       const sharedUsers = Math.max(1, Number(maxDevices) || 1);
       const existing = usersByName.get(username);
       const routerUserId = existing?.id || `*M${++idSeq}`;
-      const expiresAtMs = Date.now() + durationMinutes * 60_000;
+      const expiresAtMs =
+        Date.now() + durationMinutes * 60_000 + Math.max(0, Number(graceSeconds) || 0) * 1000;
+      const limitBytesTotal = dataLimitMb ? Number(dataLimitMb) * 1024 * 1024 : null;
 
       const userRecord = {
         id: routerUserId,
@@ -88,6 +97,9 @@ export function createMockRouter({ log = logger } = {}) {
         profileName,
         durationMinutes,
         dataLimitMb,
+        limitBytesTotal,
+        bytesIn: existing?.bytesIn || 0,
+        bytesOut: existing?.bytesOut || 0,
         sharedUsers,
         maxDevices: sharedUsers,
         disabled: false,
@@ -100,6 +112,7 @@ export function createMockRouter({ log = logger } = {}) {
       let loggedInImmediately = false;
       if (ipAddress) {
         arpByIp.set(ipAddress, macAddress);
+        connectionsByIp.set(ipAddress, (connectionsByIp.get(ipAddress) || 0) + 1);
         activeByUser.set(username, {
           id: `*A${++idSeq}`,
           user: username,
@@ -108,8 +121,9 @@ export function createMockRouter({ log = logger } = {}) {
           sharedUsers,
           startedAtMs: Date.now(),
           expiresAtMs,
-          bytesIn: 0,
-          bytesOut: 0,
+          limitBytesTotal,
+          bytesIn: userRecord.bytesIn,
+          bytesOut: userRecord.bytesOut,
         });
         loggedInImmediately = true;
       }
@@ -190,16 +204,23 @@ export function createMockRouter({ log = logger } = {}) {
       };
     },
 
-    async revokeAccess({ routerUserId = null, username, macAddress = null }) {
+    async revokeAccess({ routerUserId = null, username, macAddress = null, ipAddress = null }) {
       pruneExpiredActiveSessions();
 
+      const ipsToDrop = new Set();
+      if (ipAddress) ipsToDrop.add(ipAddress);
+
       let disconnectedActiveCount = 0;
-      if (username && activeByUser.delete(username)) {
+      if (username && activeByUser.has(username)) {
+        const active = activeByUser.get(username);
+        if (active?.address) ipsToDrop.add(active.address);
+        activeByUser.delete(username);
         disconnectedActiveCount += 1;
       }
       if (macAddress) {
         for (const [key, active] of activeByUser.entries()) {
           if (active.macAddress === macAddress) {
+            if (active.address) ipsToDrop.add(active.address);
             activeByUser.delete(key);
             disconnectedActiveCount += 1;
           }
@@ -207,11 +228,15 @@ export function createMockRouter({ log = logger } = {}) {
       }
 
       let removedUser = false;
-      if (username && usersByName.delete(username)) {
+      if (username && usersByName.has(username)) {
+        const user = usersByName.get(username);
+        if (user?.ipAddress) ipsToDrop.add(user.ipAddress);
+        usersByName.delete(username);
         removedUser = true;
       } else if (routerUserId) {
         for (const [key, user] of usersByName.entries()) {
           if (user.id === routerUserId) {
+            if (user?.ipAddress) ipsToDrop.add(user.ipAddress);
             usersByName.delete(key);
             removedUser = true;
             break;
@@ -219,14 +244,31 @@ export function createMockRouter({ log = logger } = {}) {
         }
       }
 
+      let droppedConnectionsCount = 0;
+      for (const ip of ipsToDrop) {
+        const count = connectionsByIp.get(ip) || 0;
+        if (count > 0) {
+          droppedConnectionsCount += count;
+          connectionsByIp.delete(ip);
+        }
+      }
+
       log.info(
-        { driver: 'mock', username, macAddress, disconnectedActiveCount, removedUser },
+        {
+          driver: 'mock',
+          username,
+          macAddress,
+          disconnectedActiveCount,
+          removedUser,
+          droppedConnectionsCount,
+        },
         '[mock-router] Revoked hotspot access',
       );
 
       return {
         disconnectedActiveCount,
         removedUser,
+        droppedConnectionsCount,
       };
     },
 
@@ -375,6 +417,21 @@ export function createMockRouter({ log = logger } = {}) {
       };
     },
 
+    async listHotspotUsers() {
+      return [...usersByName.values()].map((user) => ({
+        id: user.id,
+        name: user.username,
+        macAddress: user.macAddress,
+        profile: user.profileName,
+        limitUptime: `${user.durationMinutes}m`,
+        limitBytesTotal: user.limitBytesTotal ?? null,
+        bytesIn: user.bytesIn ?? 0,
+        bytesOut: user.bytesOut ?? 0,
+        disabled: Boolean(user.disabled),
+        comment: user.comment || '',
+      }));
+    },
+
     async listActiveSessions() {
       pruneExpiredActiveSessions();
       const now = Date.now();
@@ -414,11 +471,39 @@ export function createMockRouter({ log = logger } = {}) {
       return {
         users: new Map(usersByName),
         active: new Map(activeByUser),
+        connections: new Map(connectionsByIp),
         tetherSuspects: new Map(tetherSuspects),
       };
     },
     _failNextGrant(error) {
       nextGrantError = error;
+    },
+    // Test-only expiry simulation helpers (automated tests ONLY; never exposed to production UI/API)
+    _simulateTimeExpiry(username) {
+      const user = usersByName.get(username);
+      if (user) {
+        user.expiresAtMs = Date.now() - 1000;
+      }
+      const active = activeByUser.get(username);
+      if (active) {
+        active.expiresAtMs = Date.now() - 1000;
+      }
+      pruneExpiredActiveSessions();
+    },
+    _simulateDataExhausted(username, totalBytesUsed = null) {
+      const user = usersByName.get(username);
+      const active = activeByUser.get(username);
+      const targetBytes =
+        totalBytesUsed ??
+        (user?.limitBytesTotal ? user.limitBytesTotal + 1024 : 10 * 1024 * 1024);
+      if (user) {
+        user.bytesIn = Math.floor(targetBytes * 0.8);
+        user.bytesOut = targetBytes - user.bytesIn;
+      }
+      if (active) {
+        active.bytesIn = Math.floor(targetBytes * 0.8);
+        active.bytesOut = targetBytes - active.bytesIn;
+      }
     },
     _addTetherSuspect(
       ipAddress,
@@ -453,6 +538,7 @@ export function createMockRouter({ log = logger } = {}) {
       usersByName.clear();
       activeByUser.clear();
       arpByIp.clear();
+      connectionsByIp.clear();
       tetherSuspects.clear();
       nextGrantError = null;
     },
