@@ -642,18 +642,42 @@ export function createBillingService({
       throw new NotFoundError('Transaction not found');
     }
 
-    const sessionInfo = transaction.session
+    // For "Add time" purchases that extended an existing active session, resolve via the transaction's voucher.
+    let resolvedSession = transaction.session || null;
+    if (!resolvedSession && transaction.status === 'PAID' && prismaClient.voucher?.findUnique) {
+      const txVoucher = await prismaClient.voucher
+        .findUnique({
+          where: { transactionId: transaction.id },
+          select: {
+            boundSession: {
+              select: {
+                id: true,
+                status: true,
+                macAddress: true,
+                startsAt: true,
+                expiresAt: true,
+              },
+            },
+          },
+        })
+        .catch(() => null);
+      if (txVoucher?.boundSession) {
+        resolvedSession = txVoucher.boundSession;
+      }
+    }
+
+    const sessionInfo = resolvedSession
       ? {
-          id: transaction.session.id,
-          status: transaction.session.status,
-          macAddress: transaction.session.macAddress,
-          startsAt: transaction.session.startsAt,
-          expiresAt: transaction.session.expiresAt,
+          id: resolvedSession.id,
+          status: resolvedSession.status,
+          macAddress: resolvedSession.macAddress,
+          startsAt: resolvedSession.startsAt,
+          expiresAt: resolvedSession.expiresAt,
           remainingSeconds:
-            transaction.session.status === 'ACTIVE' && transaction.session.expiresAt
+            resolvedSession.status === 'ACTIVE' && resolvedSession.expiresAt
               ? Math.max(
                   0,
-                  Math.floor((new Date(transaction.session.expiresAt).getTime() - Date.now()) / 1000),
+                  Math.floor((new Date(resolvedSession.expiresAt).getTime() - Date.now()) / 1000),
                 )
               : null,
         }

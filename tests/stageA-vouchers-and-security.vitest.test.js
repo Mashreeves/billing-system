@@ -588,6 +588,22 @@ describe('Stage A: Post-Payment Vouchers, Cryptographic Generation, Uniform Rede
     );
     expect(sessAfter.durationMinutes).toBe(testPkg1Hr.durationMinutes + testPkg3Hr.durationMinutes);
 
+    // Stage B polling fallback: GET /api/payments/:id/status resolves boundSession on "Add time"
+    const addStatusRes = await fetch(`${baseUrl}/api/payments/${initAdd.transactionId}/status`);
+    expect(addStatusRes.status).toBe(200);
+    const addStatusBody = await addStatusRes.json();
+    expect(addStatusBody.data.status).toBe('PAID');
+    expect(addStatusBody.data.session?.id).toBe(sessBefore.id);
+    expect(addStatusBody.data.session?.status).toBe('ACTIVE');
+
+    // Stage B portal status returns safe maskedVoucherCode only (never plaintext)
+    const portalStatusRes = await fetch(`${baseUrl}/api/portal/status?mac=${encodeURIComponent(mac)}`);
+    expect(portalStatusRes.status).toBe(200);
+    const portalStatusBody = await portalStatusRes.json();
+    expect(portalStatusBody.data.state).toBe('ACTIVE');
+    expect(portalStatusBody.data.session.maskedVoucherCode).toBe(`••••-••••-${vAdd.codeLast4}`);
+    expect(JSON.stringify(portalStatusBody)).not.toContain(origCode);
+
     // 3. "Lost your code?" via phone + SMS OTP -> issues replacement code & invalidates old code(s)
     sentSms = [];
     const reqRes = await fetch(`${baseUrl}/api/vouchers/lost-code/request`, {

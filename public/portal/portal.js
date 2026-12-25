@@ -1,261 +1,116 @@
-/* Captive Portal Stage 2 client (English-only): skeletons, waiting/success/failure polish, Add time, zero checkbox. ES5-safe. */
 (function(){'use strict';
 var D=document,W=window,A=D.getElementById('portal-app');if(!A)return;
-var LS=W.localStorage,SS=W.sessionStorage,E=encodeURIComponent;
-var KT='wifi_portal_tx',KH='wifi_portal_theme',KA='wifi_portal_auto';
-function $(i){return D.getElementById(i);}
+var LS=W.localStorage,SS=W.sessionStorage,U=encodeURIComponent,C={};
+var KT='wifi_portal_tx',KH='wifi_portal_theme',KA='wifi_portal_auto',KV='wifi_portal_vcode',KP='wifi_portal_phone';
+var MM='Reconnect to WiFi so your device MAC can be detected.',MN='Network error. Check your WiFi and try again.',MP='Enter a valid Kenyan number (07XX, 01XX, or 2547XX).',BP='Back to Plans',SS1='Sending SMS...',SS2='Send SMS Code';
+function $(i){return C[i]||(C[i]=D.getElementById(i));}
 function on(n,e,f){if(n)n.addEventListener(e,f);}
+function clk(i,f){on($(i),'click',f);}
 function mk(g,c,x){var n=D.createElement(g);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n;}
-function tx(n,s){if(n)n.textContent=s;}
-function sa(n,k,v){if(n)n.setAttribute(k,v);}
-function sh(n,v){if(n)n.hidden=!v;}
-function cl(n,c){if(n)n.className=c;}
+function T(n,s){if(n)n.textContent=s;}
+function Ts(i,s){T($(i),s);}
+function Q(n,k,v){if(n)n.setAttribute(k,v);}
+function H(n,v){if(n)n.hidden=!v;}
+function hs(a,v){for(var i=0;i<a.length;i+=1)H(typeof a[i]==='string'?$(a[i]):a[i],v);}
+function K(n,c){if(n)n.className=c;}
 function p2(n){return n<10?'0'+n:String(n);}
 function trm(v){return String(v||'').replace(/^\s+|\s+$/g,'');}
 function sg(s,k){try{return s.getItem(k);}catch(e){return null;}}
 function ss(s,k,v){try{s.setItem(k,v);}catch(e){}}
 function sd(s,k){try{s.removeItem(k);}catch(e){}}
 function at(k){return A.getAttribute(k)||'';}
-function ci(k){if(st[k]){clearInterval(st[k]);st[k]=null;}}
+function ci(k){if(S[k]){clearInterval(S[k]);S[k]=null;}}
 function redM(){return Boolean(W.matchMedia&&W.matchMedia('(prefers-reduced-motion: reduce)').matches);}
-
-var st={mac:at('data-mac'),ip:at('data-ip'),ll:at('data-link-login'),lo:at('data-link-orig'),itx:at('data-tx'),stkMs:parseInt(at('data-stk-timeout-ms'),10)||300000,tVer:at('data-terms-version')||'2026-01',tTxt:'',pkgs:[],pSt:'loading',pErr:'',mode:'pkg',pId:null,hr:{enabled:false,baseHourlyRateKes:10,roundingStepKes:1,minimumChargeKes:5,minHours:1,maxHours:24,maxDevices:1},hours:1,sec:'',sess:null,txId:null,txAt:0,lastPay:null,lastUrl:'/api/payments/stk-push',rcpt:'',busy:false,done:false,sock:null,pollT:null,stkT:null,sessT:null,provT:null,tthT:null,stExT:null,sw:null,chId:null,swPh:''};
-var el={},ps='off:offline-banner,cb:connecting-banner,ac:active-session-card,aw:active-welcome-line,am:active-pkg-meta,tthB:tether-banner,tthT:tether-banner-text,acd:active-countdown,lb:router-login-btn,cl:continue-browsing-link,atB:add-time-btn,fl:portal-flow,al:portal-alert,phH:plans-heading,pc:packages-count,pg:packages-grid,hb:hourly-box,hrn:hourly-rate-note,hpv:hourly-price-preview,hdb:hourly-dec-btn,hlb:hourly-hours-label,hib:hourly-inc-btn,hsb:hourly-select-btn,hdv:hourly-device-badge,pf:checkout-form,ph:phone-input,pfb:phone-feedback,pB:pay-submit-btn,ovB:open-voucher-btn,orB:open-recover-btn,cvB:close-voucher-btn,crB:close-recover-btn,pv:panel-voucher,pr:panel-reconnect,vf:voucher-form,vi:voucher-code-input,vB:voucher-submit-btn,rf:reconnect-form,ri:recover-identifier-input,rB:reconnect-submit-btn,swB:switch-device-box,swD:switch-box-desc,swM:switch-box-meta,swRF:switch-request-form,swPh:switch-phone-input,swSB:switch-send-btn,swVF:switch-verify-form,swCd:switch-code-input,swVB:switch-verify-btn,swRB:switch-resend-btn,sc:payment-status-card,sp:status-spinner,okI:status-ok-icon,noI:status-no-icon,prg:status-progress,stT:status-title,stM:status-message,sb:stk-timer-box,scd:stk-countdown,eb:status-expiry-box,ebl:status-expiry-label,ebv:status-expiry-value,rv:status-receipt-value,s1:step-stk,s1s:step-stk-sub,s2:step-paid,s2s:step-paid-sub,s3:step-active,s3s:step-active-sub,ryB:status-retry-btn,satB:status-add-time-btn,rsB:status-reset-btn,otB:open-terms-btn,ftB:footer-terms-btn,tmM:terms-modal,tmB:terms-modal-body,tmV:terms-modal-version,ctB:close-terms-btn,okTB:terms-ok-btn,mf:mikrotik-login-form,mu:mt-username,mp:mt-password,md:mt-dst,thB:theme-toggle'.split(',');
-for(var pi=0;pi<ps.length;pi+=1){var kv=ps[pi].split(':');el[kv[0]]=$(kv[1]);}
-if(el.tmB)st.tTxt=el.tmB.textContent;
-
+var S={mac:at('data-mac'),ip:at('data-ip'),ll:at('data-link-login'),lo:at('data-link-orig'),itx:at('data-tx'),stkMs:parseInt(at('data-stk-timeout-ms'),10)||300000,tVer:at('data-terms-version')||'2026-01',tTxt:'',pkgs:[],pSt:'loading',pErr:'',mode:'pkg',pId:null,add:false,hr:{enabled:false,baseHourlyRateKes:10,roundingStepKes:1,minimumChargeKes:5,minHours:1,maxHours:24,maxDevices:1},hours:1,sec:'',sess:null,txId:null,txAt:0,lastPay:null,lastUrl:'/api/payments/stk-push',rcpt:'',vCode:'',vCl:{},busy:false,done:false,sock:null,pollT:null,stkT:null,sessT:null,provT:null,tthT:null,stExT:null,sw:null,chId:null,swPh:'',lcId:null,lcPh:'',lcCode:''};
+var ac=$('active-session-card'),cb=$('connecting-banner'),fl=$('portal-flow'),al=$('portal-alert'),pg=$('packages-grid'),hb=$('hourly-box'),ph=$('phone-input'),pfb=$('phone-feedback'),pB=$('pay-submit-btn'),sc=$('payment-status-card'),sry=$('sry'),sat=$('sat'),srs=$('srs'),tmM=$('terms-modal'),vi=$('voucher-code-input'),ri=$('recover-identifier-input'),swp=$('swp'),swc=$('swc'),lPh=$('lost-phone-input'),lCd=$('lost-otp-input');
+if($('tmb'))S.tTxt=$('tmb').textContent;
 function nPh(v){var c=trm(v).replace(/[\s\-()]/g,'').replace(/^\+/,'');return /^254[17]\d{8}$/.test(c)?c:/^0[17]\d{8}$/.test(c)?'254'+c.slice(1):/^[17]\d{8}$/.test(c)?'254'+c:null;}
 function fDur(m){if(m<60)return m+' min';if(m%1440===0){var dy=m/1440;return dy===1?'24 Hours':dy+' Days';}if(m%60===0){var hr=m/60;return hr===1?'1 Hour':hr+' Hours';}return Math.floor(m/60)+'h '+(m%60)+'m';}
-function fShort(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60);return d>0?d+'d '+h+'h':h>0?h+'h '+m+'m':m>0?m+'m '+(s%60)+'s':s+'s';}
+function fTm(s,sh){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60),z=s%60;return sh?(d>0?d+'d '+h+'h':h>0?h+'h '+m+'m':m>0?m+'m '+z+'s':z+'s'):((d>0?d+'d ':'')+p2(h)+':'+p2(m)+':'+p2(z));}
 function fSpd(k){if(k>=1024){var m=k/1024;return(Math.floor(m)===m?m:m.toFixed(1))+' Mbps';}return k+' Kbps';}
-function fCd(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60);return(d>0?d+'d ':'')+p2(h)+':'+p2(m)+':'+p2(s%60);}
 function fExp(i){if(!i)return'';try{return new Date(i).toLocaleString([],{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});}catch(e){return String(i);}}
-function cHr(hrs){var h=st.hr,step=h.roundingStepKes||1,raw=(h.baseHourlyRateKes||10)*hrs;return Math.max(1,h.minimumChargeKes||1,Math.round(Math.round(raw/step)*step));}
-
+function fWait(s){s=Math.max(1,Number(s)||60);var m=Math.ceil(s/60);return m>=60?(Math.ceil(m/60)+' hr'):(m+' min');}
+function cHr(hrs){var h=S.hr,st=h.roundingStepKes||1,raw=(h.baseHourlyRateKes||10)*hrs;return Math.max(1,h.minimumChargeKes||1,Math.round(Math.round(raw/st)*st));}
+function svCode(c,sid,ex){if(!c)return;S.vCode=c;ss(LS,KV,JSON.stringify({code:c,sessionId:sid||'',mac:S.mac||'',expiresAt:ex||''}));}
+function rdCode(sid){var r=sg(LS,KV);if(!r)return'';try{var p=JSON.parse(r);if(!p||!p.code)return'';if(p.expiresAt&&new Date(p.expiresAt).getTime()<=Date.now()){sd(LS,KV);return'';}if(sid&&p.sessionId&&p.sessionId!==sid)return'';if(S.mac&&p.mac&&p.mac!==S.mac)return'';return p.code;}catch(e){return'';}}
+function cpTxt(t,b){if(!t)return;function ok(){if(!b)return;var o=b.textContent;T(b,'Copied!');setTimeout(function(){T(b,o);},1800);}function fb(){try{var a=D.createElement('textarea');a.value=t;Q(a,'readonly','');D.body.appendChild(a);a.select();D.execCommand('copy');D.body.removeChild(a);ok();}catch(e){}}if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(t).then(ok,fb);else fb();}
 function req(m,u,b,cb){
-  if(typeof navigator!=='undefined'&&navigator.onLine===false){cb({status:0,code:'',message:'You are offline. Reconnect to WiFi and try again.',details:null},null);return;}
-  var x=new XMLHttpRequest();x.open(m,u,true);x.setRequestHeader('Accept','application/json');
-  if(b!==null)x.setRequestHeader('Content-Type','application/json');x.timeout=20000;
-  x.onreadystatechange=function(){
-    if(x.readyState!==4)return;var d={};if(x.responseText){try{d=JSON.parse(x.responseText);}catch(e){}}
-    if(x.status>=200&&x.status<300){cb(null,d);return;}
-    var er=(d&&d.error)||{},msg=(er.details&&er.details[0]&&er.details[0].message)||er.message||(x.status>0?'Request failed ('+x.status+')':'Network error. Check your WiFi and try again.');
-    cb({status:x.status,code:er.code||'',message:msg,details:er.details||null},null);
-  };
-  x.onerror=x.ontimeout=function(){cb({status:0,code:'',message:'Network error. Check your WiFi and try again.',details:null},null);};
-  x.send(b!==null?JSON.stringify(b):null);
+if(typeof navigator!=='undefined'&&navigator.onLine===false){cb({status:0,code:'',message:'You are offline. Reconnect to WiFi and try again.',details:null},null);return;}
+var x=new XMLHttpRequest();x.open(m,u,true);x.setRequestHeader('Accept','application/json');if(b!==null)x.setRequestHeader('Content-Type','application/json');x.timeout=20000;
+x.onreadystatechange=function(){if(x.readyState!==4)return;var d={};if(x.responseText){try{d=JSON.parse(x.responseText);}catch(e){}}if(x.status>=200&&x.status<300){cb(null,d);return;}var er=(d&&d.error)||{},msg=(er.details&&er.details[0]&&er.details[0].message)||er.message||(x.status>0?'Request failed ('+x.status+')':MN);if(er.code==='VOUCHER_LOCKED_OUT'&&er.details&&er.details.retryAfterSeconds)msg='Too many failed code attempts. Try again in '+fWait(er.details.retryAfterSeconds)+'.';cb({status:x.status,code:er.code||'',message:msg,details:er.details||null},null);};
+x.onerror=x.ontimeout=function(){cb({status:0,code:'',message:MN,details:null},null);};x.send(b!==null?JSON.stringify(b):null);
 }
-function alrt(m,k){tx(el.al,m);cl(el.al,'al '+(k==='info'?'ali':'ale'));sh(el.al,1);}
-function clrA(){sh(el.al,0);tx(el.al,'');}
-function uOff(){var o=typeof navigator!=='undefined'&&navigator.onLine===false;sh(el.off,o);if(!o&&st.txId&&!st.done)pollTx(st.txId,false);}
+function post(u,p,b,bt,it,cb){if(S.ip)p.ipAddress=S.ip;S.busy=true;if(b)T(b,bt);uLck();req('POST',u,p,function(e,r){S.busy=false;if(b)T(b,it);uLck();cb(e,r);});}
+function sub(id,nm,fn){on($(id),'submit',function(e){e.preventDefault();if(S.busy)return;clrA();if(nm&&!S.mac){alrt(MM);return;}fn();});}
+function chkOtp(inp){var cd=trm(inp.value).replace(/\s+/g,'');if(!/^\d{6}$/.test(cd)){alrt('Enter the 6-digit SMS code.');inp.focus();return null;}return cd;}
+function doneConn(d,msg){openSec('');if(d&&(d.status==='PROVISIONING'||d.outcome==='PROVISIONING'))shConn(d.transactionId||'',d.mpesaReceiptNumber||'');else if(d){if(msg)alrt(msg,'info');rSess(d);if(!d.loggedInImmediately&&d.routerLogin)pMt(d.routerLogin);}}
+function alrt(m,k){T(al,m);K(al,'al '+(k==='info'?'ali':'ale'));H(al,1);}
+function clrA(){H(al,0);T(al,'');}
+function uOff(){var o=typeof navigator!=='undefined'&&navigator.onLine===false;H($('offline-banner'),o);if(!o&&S.txId&&!S.done)pollTx(S.txId,false);}
 function gThm(){var s=sg(LS,KH);return(s==='light'||s==='dark')?s:((W.matchMedia&&W.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light');}
-function aThm(x){var R=D.documentElement;if(x==='light'||x==='dark')sa(R,'data-theme',x);else R.removeAttribute('data-theme');var d=gThm()==='dark';tx(el.thB,d?'Light':'Dark');sa(el.thB,'aria-pressed',d?'true':'false');}
-
-function syTx(id){if(!W.history||!W.history.replaceState)return;try{var q=[];if(st.mac)q.push('mac='+E(st.mac));if(st.ip)q.push('ip='+E(st.ip));if(st.ll)q.push('link-login-only='+E(st.ll));if(st.lo)q.push('link-orig='+E(st.lo));if(id)q.push('tx='+E(id));W.history.replaceState(null,'',W.location.pathname+(q.length?'?'+q.join('&'):''));}catch(e){}}
-function svTx(id,ms){ss(LS,KT,JSON.stringify({txId:id,mac:st.mac,ms:ms}));syTx(id);}
+function aThm(x){var d=(x==='light'||x==='dark')?x:gThm(),tb=$('theme-toggle');Q(D.documentElement,'data-theme',d);T(tb,d==='dark'?'Light':'Dark');Q(tb,'aria-pressed',d==='dark'?'true':'false');}
+function syTx(id){if(!W.history||!W.history.replaceState)return;try{var q=[];if(S.mac)q.push('mac='+U(S.mac));if(S.ip)q.push('ip='+U(S.ip));if(S.ll)q.push('link-login-only='+U(S.ll));if(S.lo)q.push('link-orig='+U(S.lo));if(id)q.push('tx='+U(id));W.history.replaceState(null,'',W.location.pathname+(q.length?'?'+q.join('&'):''));}catch(e){}}
+function svTx(id,ms){ss(LS,KT,JSON.stringify({txId:id,mac:S.mac,ms:ms}));syTx(id);}
 function clTx(){sd(LS,KT);syTx('');}
-function rdTx(){if(st.itx)return{txId:st.itx,ms:0};var r=sg(LS,KT);if(!r)return null;try{var p=JSON.parse(r);return(p&&p.txId&&(!st.mac||!p.mac||p.mac===st.mac))?p:null;}catch(e){return null;}}
-
-function openSec(w){
-  clrA();st.sec=(st.sec===w)?'':w;var v=st.sec==='voucher',r=st.sec==='recover';
-  sh(el.pv,v);sh(el.pr,r);cl(el.ovB,'ql'+(v?' on':''));sa(el.ovB,'aria-expanded',v?'true':'false');
-  cl(el.orB,'ql'+(r?' on':''));sa(el.orB,'aria-expanded',r?'true':'false');
-  if(v&&el.vi)el.vi.focus();if(r&&el.ri)el.ri.focus();
-}
-function openTerms(){if(st.tTxt)tx(el.tmB,st.tTxt);tx(el.tmV,'Version '+st.tVer);sh(el.tmM,1);if(el.ctB)el.ctB.focus();}
-function closeTerms(){sh(el.tmM,0);}
-function openAddTime(){
-  sh(el.sc,0);sh(el.fl,1);
-  if(el.phH&&el.phH.scrollIntoView){try{el.phH.scrollIntoView({behavior:redM()?'auto':'smooth',block:'start'});}catch(e){el.phH.scrollIntoView();}}
-}
-function cPh(s){
-  var r=trm(el.ph.value);
-  if(!r){cl(el.ph,'plg'+(s?' inv':''));cl(el.pfb,'fh'+(s?' err':''));tx(el.pfb,s?'Enter your M-Pesa phone number (e.g. 0712345678).':'Safaricom 07XX, 01XX, or 2547XX.');uLck();return null;}
-  var n=nPh(r);cl(el.ph,'plg'+(n?'':' inv'));cl(el.pfb,'fh '+(n?'ok':'err'));tx(el.pfb,n?'M-Pesa number: '+n:'Enter a valid Kenyan number (07XX, 01XX, or 2547XX).');uLck();return n;
-}
-function selPkg(){for(var i=0;i<st.pkgs.length;i+=1)if(st.pkgs[i].id===st.pId)return st.pkgs[i];return null;}
-function rHourly(){
-  var h=st.hr;if(!h||!h.enabled){sh(el.hb,0);if(st.mode==='hourly')st.mode='pkg';return;}
-  sh(el.hb,1);if(st.hours<h.minHours)st.hours=h.minHours;if(st.hours>h.maxHours)st.hours=h.maxHours;
-  var s=st.mode==='hourly';cl(el.hb,'hr'+(s?' selected':''));
-  tx(el.hrn,'KES '+h.baseHourlyRateKes+'/hr ('+h.minHours+'-'+h.maxHours+')');tx(el.hlb,fDur(st.hours*60));tx(el.hpv,'KES '+cHr(st.hours));
-  el.hdb.disabled=st.hours<=h.minHours;el.hib.disabled=st.hours>=h.maxHours;tx(el.hsb,s?'Selected':'Choose Hours');tx(el.hdv,(h.maxDevices||1)===1?'1 device':h.maxDevices+' devices');
-}
-function uLck(){
-  var nm=!st.mac,okPh=Boolean(nPh(el.ph.value)),hasP=false,prc=0;
-  if(st.mode==='hourly'&&st.hr.enabled){hasP=true;prc=cHr(st.hours);}else{var p=selPkg();if(p){hasP=true;prc=p.priceKes;}}
-  el.pB.disabled=st.busy||!(hasP&&okPh&&!nm);sa(el.pB,'aria-busy',st.busy?'true':'false');
-  tx(el.pB,st.busy?'Sending M-Pesa prompt...':hasP?('Pay KES '+prc+' with M-Pesa'):'Select a plan and enter phone');
-  el.vB.disabled=el.rB.disabled=el.swSB.disabled=el.swVB.disabled=el.swRB.disabled=st.busy||nm;
-}
-function mkSkel(){
-  var c=mk('div','sk-card');sa(c,'aria-hidden','true');
-  var r=mk('div','sk-row');r.appendChild(mk('span','sk-l sk-w1'));r.appendChild(mk('span','sk-dot'));c.appendChild(r);
-  c.appendChild(mk('span','sk-l sk-w2'));
-  var ch=mk('div','sk-chips');ch.appendChild(mk('span','sk-c'));ch.appendChild(mk('span','sk-c'));ch.appendChild(mk('span','sk-c'));c.appendChild(ch);
-  return c;
-}
-function rPkgs(){
-  while(el.pg.firstChild)el.pg.removeChild(el.pg.firstChild);
-  sa(el.pg,'aria-busy',st.pSt==='loading'?'true':'false');
-  if(st.pSt==='loading'){for(var k=0;k<4;k+=1)el.pg.appendChild(mkSkel());tx(el.pc,'');rHourly();uLck();return;}
-  if(st.pSt!=='ready'||!st.pkgs.length){
-    var b=mk('div','sx');
-    if(st.pSt==='error'){b.appendChild(mk('div','','Could not load plans: '+(st.pErr||'Network error.')));var bt=mk('button','bt bs bsm','Retry');bt.type='button';on(bt,'click',lPkgs);b.appendChild(bt);}
-    else tx(b,'No WiFi plans available right now.');
-    el.pg.appendChild(b);tx(el.pc,'');rHourly();uLck();return;
-  }
-  tx(el.pc,st.pkgs.length+' '+(st.pkgs.length===1?'plan':'plans'));
-  for(var i=0;i<st.pkgs.length;i+=1)(function(p){
-    var s=st.mode==='pkg'&&p.id===st.pId,c=mk('button','pkg-card'+(s?' selected':''));c.type='button';sa(c,'aria-pressed',s?'true':'false');
-    var top=mk('div','pt'),tw=mk('div','ptw'),rt=mk('div','pr');
-    tw.appendChild(mk('span','pn',p.name));tw.appendChild(mk('div','pp','KES '+p.priceKes));
-    if(p.isPopular)rt.appendChild(mk('span','pop','Popular'));
-    var chk=mk('span','pk','\u2713');sa(chk,'aria-hidden','true');rt.appendChild(chk);top.appendChild(tw);top.appendChild(rt);c.appendChild(top);
-    var sp=mk('div','pme'),md=p.maxDevices||1,tg=[fDur(p.durationMinutes)];
-    if(typeof p.downloadSpeedKbps==='number'&&typeof p.uploadSpeedKbps==='number')tg.push(fSpd(p.downloadSpeedKbps)+' / '+fSpd(p.uploadSpeedKbps));
-    tg.push(md===1?'1 device':md+' devices');tg.push(p.dataLimitMb?p.dataLimitMb+' MB':'Unlimited');
-    for(var j=0;j<tg.length;j+=1)sp.appendChild(mk('span','ch',tg[j]));
-    if(md===1)sp.appendChild(mk('span','pod','One device per payment'));
-    c.appendChild(sp);on(c,'click',function(){st.mode='pkg';st.pId=p.id;rPkgs();});el.pg.appendChild(c);
-  })(st.pkgs[i]);
-  rHourly();uLck();
-}
-function lCfg(){req('GET','/api/portal/config',null,function(e,r){if(e||!r||!r.data)return;var d=r.data;if(d.termsVersion)st.tVer=d.termsVersion;if(d.termsText)st.tTxt=d.termsText;if(d.hourlyPricing){st.hr=d.hourlyPricing;st.hours=st.hr.minHours||1;rHourly();uLck();}});}
-function lPkgs(){
-  st.pSt='loading';rPkgs();
-  req('GET','/api/packages',null,function(e,r){if(e){st.pSt='error';st.pErr=e.message;rPkgs();return;}st.pkgs=(r&&r.data)||[];st.pSt='ready';if(!st.pId&&st.pkgs.length){var pop=null;for(var i=0;i<st.pkgs.length;i+=1)if(st.pkgs[i].isPopular){pop=st.pkgs[i];break;}st.pId=(pop||st.pkgs[0]).id;}rPkgs();});
-}
-function pMt(l){if(!l||!l.username||!l.password||!/^https?:\/\//i.test(st.ll))return false;el.mf.action=st.ll;el.mu.value=l.username;el.mp.value=l.password;el.md.value=st.lo||'';el.mf.submit();return true;}
-
-function uSessText(){
-  var s=st.sess;if(!s||s.status!=='ACTIVE')return;
-  var m=[];if(s.package&&s.package.name)m.push(s.package.name);
-  if(s.package&&typeof s.package.downloadSpeedKbps==='number'&&typeof s.package.uploadSpeedKbps==='number')m.push(fSpd(s.package.downloadSpeedKbps)+' / '+fSpd(s.package.uploadSpeedKbps));
-  if(s.expiresAt)m.push('Expires '+fExp(s.expiresAt));tx(el.am,m.join(' · '));
-  if(!s.expiresAt){tx(el.aw,'Welcome back');tx(el.acd,'Connected');return;}
-  var r=Math.floor((new Date(s.expiresAt).getTime()-Date.now())/1000);
-  if(r<=0){ci('sessT');st.sess=null;sh(el.ac,0);sh(el.fl,1);return;}
-  tx(el.aw,'Welcome back, '+fShort(r)+' left');tx(el.acd,fCd(r));
-}
-function rSess(s){
-  ci('sessT');ci('tthT');st.sess=s;
-  if(!s||s.status!=='ACTIVE'){sh(el.ac,0);sh(el.tthB,0);if(el.sc.hidden)sh(el.fl,1);return;}
-  stpT();clTx();sh(el.cb,0);sh(el.sc,0);sh(el.fl,0);sh(el.ac,1);
-  var sus=Boolean(s.tetherSuspended);sh(el.tthB,sus);
-  if(sus){tx(el.tthT,s.tetherMessage||'Hotspot sharing detected. Turn it off to reconnect.');st.tthT=setInterval(function(){chkSt(false);},10000);}
-  var hl=Boolean(s.routerLogin&&st.ll)&&!sus;sh(el.lb,hl);sh(el.cl,!hl&&!sus);if(!hl&&!sus&&/^https?:\/\//i.test(st.lo))el.cl.href=st.lo;
-  uSessText();if(s.expiresAt)st.sessT=setInterval(uSessText,1000);
-}
-function autoIn(s){if(!s||s.status!=='ACTIVE'||s.tetherSuspended||!s.routerLogin||!st.ll)return;if(sg(SS,KA)!==s.sessionId){ss(SS,KA,s.sessionId);pMt(s.routerLogin);}}
-function stpT(){ci('pollT');ci('stkT');ci('provT');ci('stExT');if(st.sock){try{st.sock.disconnect();}catch(e){}st.sock=null;}}
-function sStp(a,b,c){cl(el.s1,'st'+(a?' '+a:''));cl(el.s2,'st'+(b?' '+b:''));cl(el.s3,'st'+(c?' '+c:''));}
-function sVis(m){sh(el.sp,m==='wait');sh(el.okI,m==='ok');sh(el.noI,m==='no');cl(el.prg,'prg'+(m==='ok'?' ok':m==='no'?' no':''));}
-function subS(id,all){
-  if(!id||typeof W.io!=='function')return;
-  try{var s=W.io({transports:['websocket','polling']});st.sock=s;s.on('connect',function(){s.emit('transaction:subscribe',{transactionId:id});});
-    if(all){s.on('payment:updated',function(d){if(d&&d.status==='PAID')onPd(d);else if(d&&d.status==='FAILED')onFl(d.userMessage||d.resultDesc,false,d.failureTitle);});s.on('session:provisioning',function(){cl(el.s3,'st on');});}
-    s.on('session:active',onAct);s.on('session:failed',function(d){onDly(d&&d.message);});}catch(e){}
-}
-function rstSt(){stpT();clTx();st.txId=null;st.rcpt='';st.done=false;sh(el.sc,0);sh(el.cb,0);sh(el.fl,!(st.sess&&st.sess.status==='ACTIVE'));sh(el.eb,0);sh(el.sb,1);sh(el.ryB,0);sh(el.satB,0);sh(el.rsB,1);tx(el.rsB,'Cancel');sVis('wait');sStp('on','','');tx(el.s1s,'Waiting for PIN confirmation');tx(el.s2s,'Waiting for M-Pesa confirmation');tx(el.s3s,'Activating your device on the hotspot');uLck();}
-function onPd(d){if(d&&d.mpesaReceiptNumber)st.rcpt=d.mpesaReceiptNumber;ci('stkT');sh(el.sb,0);sStp('ok','ok',st.done?'ok':'on');tx(el.s1s,'Confirmed on phone');tx(el.s2s,st.rcpt?'Receipt: '+st.rcpt:'Payment verified');if(!st.done){tx(el.s3s,'Authorizing device on WiFi router...');tx(el.stT,'Payment confirmed!');tx(el.stM,'Activating your WiFi now...');}}
-function onFl(rs,to,tl){if(st.done)return;st.done=true;stpT();clTx();sh(el.cb,0);sh(el.sb,0);sh(el.eb,0);sVis('no');sStp('no','','');var h=to?'M-Pesa prompt timed out':(tl||'Payment not completed'),b=to?'No confirmation received. Tap Try Again, or use "Already paid?" if you paid.':(rs||'The M-Pesa prompt was cancelled or failed. You have not been charged.');tx(el.s1s,h);tx(el.stT,h);tx(el.stM,b);sh(el.ryB,1);sh(el.satB,0);tx(el.rsB,'Back to Plans');sh(el.rsB,1);}
-function onAct(d){
-  if(st.done)return;st.done=true;stpT();clTx();sh(el.cb,0);sh(el.sb,0);sVis('ok');sStp('ok','ok','ok');
-  tx(el.s3s,'Connected');tx(el.stT,'You are connected');tx(el.stM,'Your WiFi pass is active.');sh(el.ryB,0);sh(el.satB,1);tx(el.rsB,'Back to Plans');sh(el.rsB,0);
-  var ex=(d&&d.expiresAt)||(d&&d.session&&d.session.expiresAt)||'';
-  if(ex){
-    var tickEx=function(){var rem=Math.floor((new Date(ex).getTime()-Date.now())/1000);tx(el.ebl,'Expires '+fExp(ex));tx(el.ebv,rem>0?fCd(rem)+' left':'Active');};
-    tickEx();st.stExT=setInterval(tickEx,1000);tx(el.rv,st.rcpt?'Receipt: '+st.rcpt:'');sh(el.eb,1);
-  }
-  if(!(d&&!d.loggedInImmediately&&d.routerLogin&&pMt(d.routerLogin)))chkSt(true);
-}
-function onDly(m){if(st.done)return;st.done=true;stpT();clTx();sh(el.cb,0);sh(el.sb,0);sVis('no');sStp('ok','ok','no');tx(el.s3s,'Activation delayed');tx(el.stT,'Activation delayed');tx(el.stM,m||'Payment succeeded. Wait a moment or use "Already paid?" to retry.');sh(el.ryB,0);sh(el.satB,0);tx(el.rsB,'Back to Plans');sh(el.rsB,1);}
-function shConn(id,rc){stpT();st.txId=id||null;st.rcpt=rc||'';st.done=false;sh(el.ac,0);sh(el.sc,0);sh(el.fl,1);sh(el.cb,1);subS(id,false);st.provT=setInterval(function(){chkSt(true);},3000);}
-function pollTx(id,fin){
-  req('GET','/api/payments/'+E(id)+'/status',null,function(e,r){
-    if(e){if(e.status===404)rstSt();else if(fin)onFl('',true);return;}
-    var x=(r&&r.data)||r;if(!x)return;if(x.createdAt&&!st.txAt)st.txAt=new Date(x.createdAt).getTime();
-    if(x.status==='FAILED')onFl(x.userMessage||x.resultDesc,false,x.failureTitle);
-    else if(x.status==='PAID'){onPd(x);if(x.session&&x.session.status==='ACTIVE')onAct({expiresAt:x.session.expiresAt,loggedInImmediately:true});}
-    else if(fin)onFl('',true);
-  });
-}
-function strtT(id,msg,ms){
-  stpT();st.txId=id;st.txAt=ms||Date.now();st.rcpt='';st.done=false;svTx(id,st.txAt);
-  sh(el.ac,0);sh(el.cb,0);sh(el.fl,0);sh(el.sc,1);sh(el.eb,0);sh(el.sb,1);sh(el.ryB,0);sh(el.satB,0);tx(el.rsB,'Cancel');sh(el.rsB,1);
-  sVis('wait');sStp('on','','');tx(el.stT,'Check your phone');tx(el.stM,msg||'Check your phone and enter your M-Pesa PIN.');tx(el.s1s,'Waiting for PIN confirmation');tx(el.s2s,'Waiting for M-Pesa confirmation');tx(el.s3s,'Activating your device on the hotspot');
-  var end=st.txAt+st.stkMs;
-  function tkS(){var r=Math.ceil((end-Date.now())/1000);if(r<=0){tx(el.scd,'00:00');ci('stkT');pollTx(id,true);return;}tx(el.scd,p2(Math.floor(r/60))+':'+p2(r%60));}
-  tkS();st.stkT=setInterval(tkS,1000);subS(id,true);pollTx(id,false);st.pollT=setInterval(function(){pollTx(id,false);},3000);
-}
-function chkSt(auto){
-  if(!st.mac){var pr=rdTx();if(pr&&pr.txId)strtT(pr.txId,'',pr.ms||0);return;}
-  req('GET','/api/portal/status?mac='+E(st.mac)+(st.ip?'&ip='+E(st.ip):''),null,function(e,r){
-    if(e||!r||!r.data)return;var d=r.data;
-    if(d.state==='ACTIVE'&&d.session){rSess(d.session);if(auto)autoIn(d.session);return;}
-    if(d.state==='PROVISIONING'){if(!st.provT)shConn((d.transaction&&d.transaction.transactionId)||(d.session&&d.session.transactionId)||'',(d.transaction&&d.transaction.mpesaReceiptNumber)||'');return;}
-    if(d.state==='PENDING'&&d.transaction&&d.transaction.transactionId){var c=d.transaction.createdAt?new Date(d.transaction.createdAt).getTime():Date.now();if(st.txId!==d.transaction.transactionId||el.sc.hidden)strtT(d.transaction.transactionId,'',c);return;}
-    if(st.provT){stpT();sh(el.cb,0);}
-    rSess(null);var p=rdTx();if(p&&p.txId&&!st.txId)strtT(p.txId,'',p.ms||0);
-  });
-}
-function rSw(d){
-  st.sw=d;if(!d){sh(el.swB,0);st.chId=null;return;}sh(el.swB,1);
-  tx(el.swD,(d.packageName||'WiFi')+' ('+(d.maskedBoundMac||'**')+'). Verify '+(d.maskedPhone||'****')+' via SMS to switch it here.');
-  if(!d.canSwitchDevice){sh(el.swRF,0);sh(el.swVF,0);cl(el.swM,'fh err');tx(el.swM,d.switchBlockedReason==='SWITCH_COOLDOWN_ACTIVE'?'Wait '+(d.cooldownRemainingSeconds||0)+'s before switching again.':'Maximum of '+(d.maxSwitches||1)+' device switch(es) reached.');return;}
-  cl(el.swM,'fh');tx(el.swM,'Switches remaining: '+d.switchesRemaining+' / '+d.maxSwitches);sh(el.swRF,!st.chId);sh(el.swVF,st.chId);
-}
-function sendOtp(ph){
-  if(!st.sw||!st.sw.sessionId||st.busy)return;st.busy=true;tx(el.swSB,'Sending SMS...');uLck();
-  var p={sessionId:st.sw.sessionId,phone:ph,newMacAddress:st.mac};if(st.ip)p.ipAddress=st.ip;
-  req('POST','/api/sessions/switch-device/request',p,function(e,r){st.busy=false;tx(el.swSB,'Send SMS Code');uLck();if(e){alrt(e.message);return;}var d=(r&&r.data)||{};st.chId=d.challengeId;st.swPh=ph;el.swCd.value='';rSw(st.sw);alrt('SMS -> '+(d.maskedPhone||st.sw.maskedPhone||''),'info');el.swCd.focus();});
-}
-function subStk(url,p,onE){if(st.busy)return;st.busy=true;uLck();el.ryB.disabled=true;req('POST',url,p,function(e,r){st.busy=false;uLck();el.ryB.disabled=false;if(e){onE(e.message);return;}strtT(r.transactionId||(r.data&&r.data.transactionId),r.data&&r.data.customerMessage,Date.now());});}
-
-on(el.thB,'click',function(){var n=gThm()==='dark'?'light':'dark';ss(LS,KH,n);aThm(n);});
-on(el.ovB,'click',function(){openSec('voucher');});on(el.orB,'click',function(){openSec('recover');});
-on(el.cvB,'click',function(){openSec('');});on(el.crB,'click',function(){openSec('');});
-on(el.atB,'click',openAddTime);on(el.satB,'click',openAddTime);
-on(el.otB,'click',openTerms);on(el.ftB,'click',openTerms);on(el.ctB,'click',closeTerms);on(el.okTB,'click',closeTerms);
-on(el.tmM,'click',function(e){if(e.target===el.tmM)closeTerms();});
-on(D,'keydown',function(e){if((e.key==='Escape'||e.keyCode===27)&&!el.tmM.hidden)closeTerms();});
-on(el.ph,'input',function(){cPh(false);});on(el.ph,'blur',function(){cPh(false);});
-on(el.lb,'click',function(){if(st.sess&&st.sess.routerLogin)pMt(st.sess.routerLogin);});
-on(el.rsB,'click',function(){rstSt();chkSt(false);});
-on(el.ryB,'click',function(){if(!st.lastPay){rstSt();return;}subStk(st.lastUrl,st.lastPay,function(m){rstSt();alrt(m,'error');});});
-on(el.hdb,'click',function(){if(st.hours>st.hr.minHours){st.hours-=1;st.mode='hourly';rPkgs();}});
-on(el.hib,'click',function(){if(st.hours<st.hr.maxHours){st.hours+=1;st.mode='hourly';rPkgs();}});
-on(el.hsb,'click',function(){st.mode='hourly';rPkgs();});
-on(el.pf,'submit',function(e){
-  e.preventDefault();if(st.busy)return;clrA();if(!st.mac){alrt('Reconnect to WiFi so your device MAC can be detected.');return;}
-  var ph=cPh(true);if(!ph){el.ph.focus();return;}
-  if(st.mode==='hourly'&&st.hr.enabled){var hp={hours:st.hours,phone:ph,mac:st.mac};if(st.ip)hp.ipAddress=st.ip;st.lastPay=hp;st.lastUrl='/api/payments/hourly-stk-push';subStk(st.lastUrl,hp,function(m){alrt(m);});return;}
-  if(!st.pId){alrt('Select a plan and enter phone');return;}
-  var p={packageId:st.pId,phone:ph,mac:st.mac};if(st.ip)p.ipAddress=st.ip;st.lastPay=p;st.lastUrl='/api/payments/stk-push';subStk(st.lastUrl,p,function(m){alrt(m);});
-});
-on(el.vf,'submit',function(e){
-  e.preventDefault();if(st.busy)return;clrA();if(!st.mac){alrt('Reconnect to WiFi so your device MAC can be detected.');return;}
-  var c=trm(el.vi.value).replace(/[\s-]+/g,'').toUpperCase();if(!/^[A-Z0-9]{6,32}$/.test(c)){alrt('Enter a valid voucher code (6-32 chars).');el.vi.focus();return;}
-  var p={code:c,mac:st.mac};if(st.ip)p.ipAddress=st.ip;st.busy=true;tx(el.vB,'Activating voucher...');uLck();
-  req('POST','/api/vouchers/redeem',p,function(er,r){st.busy=false;tx(el.vB,'Redeem Voucher');uLck();if(er){alrt(er.message);return;}el.vi.value='';openSec('');var s=r&&r.data;if(s&&s.status==='PROVISIONING')shConn('','');else if(s){rSess(s);if(!s.loggedInImmediately&&s.routerLogin)pMt(s.routerLogin);}});
-});
-on(el.rf,'submit',function(e){
-  e.preventDefault();if(st.busy)return;clrA();rSw(null);if(!st.mac){alrt('Reconnect to WiFi so your device MAC can be detected.');return;}
-  var v=trm(el.ri.value);if(!v){alrt('Enter your phone number or M-Pesa receipt.');el.ri.focus();return;}
-  var p={identifier:v,mac:st.mac};if(st.ip)p.ipAddress=st.ip;st.busy=true;tx(el.rB,'Checking payment...');uLck();
-  req('POST','/api/portal/recover',p,function(er,r){st.busy=false;tx(el.rB,'Find & Restore Pass');uLck();
-    if(er){if(er.code==='SESSION_BOUND_TO_OTHER_DEVICE'&&er.details){if(nPh(v))el.swPh.value=v;rSw(er.details);return;}if(er.code==='PAYMENT_PENDING'&&er.details&&er.details.transactionId){strtT(er.details.transactionId,'',Date.now());return;}alrt(er.message);return;}
-    var d=r&&r.data;if(d&&d.outcome==='PROVISIONING')shConn(d.transactionId||'',d.mpesaReceiptNumber||'');else if(d){openSec('');alrt('Welcome back! WiFi restored.','info');rSess(d);if(d.routerLogin)pMt(d.routerLogin);}
-  });
-});
-on(el.swRF,'submit',function(e){e.preventDefault();if(st.busy)return;clrA();var ph=nPh(el.swPh.value);if(!ph){alrt('Enter a valid Kenyan number (07XX, 01XX, or 2547XX).');el.swPh.focus();return;}sendOtp(ph);});
-on(el.swRB,'click',function(){clrA();var ph=st.swPh||nPh(el.swPh.value);if(!ph){st.chId=null;rSw(st.sw);el.swPh.focus();return;}sendOtp(ph);});
-on(el.swVF,'submit',function(e){
-  e.preventDefault();if(st.busy||!st.chId)return;clrA();var cd=trm(el.swCd.value).replace(/\s+/g,'');if(!/^\d{6}$/.test(cd)){alrt('Enter the 6-digit SMS code.');el.swCd.focus();return;}
-  var p={challengeId:st.chId,code:cd,macAddress:st.mac};if(st.ip)p.ipAddress=st.ip;st.busy=true;tx(el.swVB,'Switching device...');uLck();
-  req('POST','/api/sessions/switch-device/verify',p,function(er,r){st.busy=false;tx(el.swVB,'Verify & Switch Device');uLck();if(er){alrt(er.message);return;}var d=r&&r.data;rSw(null);openSec('');if(d&&d.status==='PROVISIONING')shConn(d.transactionId||'','');else if(d){alrt('Device switched! Connecting...','info');rSess(d);if(!d.loggedInImmediately&&d.routerLogin)pMt(d.routerLogin);}});
-});
+function rdTx(){if(S.itx)return{txId:S.itx,ms:0};var r=sg(LS,KT);if(!r)return null;try{var p=JSON.parse(r);return(p&&p.txId&&(!S.mac||!p.mac||p.mac===S.mac))?p:null;}catch(e){return null;}}
+function openSec(w){clrA();S.sec=(S.sec===w)?'':w;var a=[['voucher','panel-voucher','open-voucher-btn',vi],['recover','panel-reconnect','open-recover-btn',ri],['lost','panel-lost-code','open-lost-code-btn',lPh]];for(var i=0;i<a.length;i+=1){var f=S.sec===a[i][0],b=$(a[i][2]);H($(a[i][1]),f);K(b,'ql'+(f?' on':''));Q(b,'aria-expanded',f?'true':'false');if(f&&a[i][3])a[i][3].focus();}}
+function openTerms(){if(S.tTxt)Ts('tmb',S.tTxt);Ts('tmv','Version '+S.tVer);H(tmM,1);if($('ctb'))$('ctb').focus();}
+function closeTerms(){H(tmM,0);}
+function setAdd(f){S.add=Boolean(f);H($('add-time-banner'),S.add);if(S.add){H(sc,0);H(fl,1);var p=$('plans-heading');if(p&&p.scrollIntoView){try{p.scrollIntoView({behavior:redM()?'auto':'smooth',block:'start'});}catch(e){p.scrollIntoView();}}}else if(S.sess&&S.sess.status==='ACTIVE')H(fl,0);uLck();}
+function cPh(s){var r=trm(ph.value);if(!r){K(ph,'plg'+(s?' inv':''));K(pfb,'fh'+(s?' err':''));T(pfb,s?'Enter your M-Pesa phone number (e.g. 0712345678).':'Safaricom 07XX, 01XX, or 2547XX.');uLck();return null;}var n=nPh(r);K(ph,'plg'+(n?'':' inv'));K(pfb,'fh '+(n?'ok':'err'));T(pfb,n?'M-Pesa number: '+n:MP);uLck();return n;}
+function selPkg(){for(var i=0;i<S.pkgs.length;i+=1)if(S.pkgs[i].id===S.pId)return S.pkgs[i];return null;}
+function rHourly(){var h=S.hr;if(!h||!h.enabled){H(hb,0);if(S.mode==='hourly')S.mode='pkg';return;}H(hb,1);if(S.hours<h.minHours)S.hours=h.minHours;if(S.hours>h.maxHours)S.hours=h.maxHours;var s=S.mode==='hourly';K(hb,'hr'+(s?' selected':''));Ts('hrn','KES '+h.baseHourlyRateKes+'/hr ('+h.minHours+'-'+h.maxHours+')');Ts('hlb',fDur(S.hours*60));Ts('hpv','KES '+cHr(S.hours));$('hdb').disabled=S.hours<=h.minHours;$('hib').disabled=S.hours>=h.maxHours;Ts('hsb',s?'Selected':'Choose Hours');Ts('hdv',(h.maxDevices||1)===1?'1 device':h.maxDevices+' devices');}
+function uLck(){var nm=!S.mac,okPh=Boolean(nPh(ph.value)),hasP=false,prc=0;if(S.mode==='hourly'&&S.hr.enabled){hasP=true;prc=cHr(S.hours);}else{var p=selPkg();if(p){hasP=true;prc=p.priceKes;}}pB.disabled=S.busy||!(hasP&&okPh&&!nm);Q(pB,'aria-busy',S.busy?'true':'false');T(pB,S.busy?'Sending M-Pesa prompt...':hasP?((S.add?'Add Time · Pay KES ':'Pay KES ')+prc+' with M-Pesa'):'Select a plan and enter phone');var bs=['voucher-submit-btn','rsb','sws','swv','swr','lost-send-btn','lost-verify-btn','lrb'];for(var i=0;i<bs.length;i+=1)if($(bs[i]))$(bs[i]).disabled=S.busy||nm;}
+function mkSkel(){var c=mk('div','sk-card');Q(c,'aria-hidden','true');var r=mk('div','kr');r.appendChild(mk('span','kl kw1'));r.appendChild(mk('span','kd'));c.appendChild(r);c.appendChild(mk('span','kl kw2'));var ch=mk('div','kc');ch.appendChild(mk('span','kch'));ch.appendChild(mk('span','kch'));c.appendChild(ch);return c;}
+function rPkgs(){while(pg.firstChild)pg.removeChild(pg.firstChild);Q(pg,'aria-busy',S.pSt==='loading'?'true':'false');if(S.pSt==='loading'){for(var k=0;k<4;k+=1)pg.appendChild(mkSkel());Ts('pkc','');rHourly();uLck();return;}if(S.pSt!=='ready'||!S.pkgs.length){var b=mk('div','sx');if(S.pSt==='error'){b.appendChild(mk('div','','Could not load plans: '+(S.pErr||'Network error.')));var bt=mk('button','bt bs bsm','Retry');bt.type='button';on(bt,'click',lPkgs);b.appendChild(bt);}else T(b,'No WiFi plans available right now.');pg.appendChild(b);Ts('pkc','');rHourly();uLck();return;}Ts('pkc',S.pkgs.length+' '+(S.pkgs.length===1?'plan':'plans'));for(var i=0;i<S.pkgs.length;i+=1)(function(p){var s=S.mode==='pkg'&&p.id===S.pId,c=mk('button','pkg-card'+(s?' selected':''));c.type='button';Q(c,'aria-pressed',s?'true':'false');var top=mk('div','pt'),tw=mk('div','ptw'),rt=mk('div','pr');tw.appendChild(mk('span','pn',p.name));tw.appendChild(mk('div','pp','KES '+p.priceKes));if(p.isPopular)rt.appendChild(mk('span','pop','Popular'));var chk=mk('span','pk','\u2713');Q(chk,'aria-hidden','true');rt.appendChild(chk);top.appendChild(tw);top.appendChild(rt);c.appendChild(top);var sp=mk('div','pme'),md=p.maxDevices||1,tg=[fDur(p.durationMinutes)];if(typeof p.downloadSpeedKbps==='number'&&typeof p.uploadSpeedKbps==='number')tg.push(fSpd(p.downloadSpeedKbps)+' / '+fSpd(p.uploadSpeedKbps));tg.push(md===1?'1 device':md+' devices');tg.push(p.dataLimitMb?p.dataLimitMb+' MB':'Unlimited');for(var j=0;j<tg.length;j+=1)sp.appendChild(mk('span','ch',tg[j]));if(md===1)sp.appendChild(mk('span','pod','One device per payment'));c.appendChild(sp);on(c,'click',function(){S.mode='pkg';S.pId=p.id;rPkgs();});pg.appendChild(c);})(S.pkgs[i]);rHourly();uLck();}
+function lCfg(){req('GET','/api/portal/config',null,function(e,r){if(e||!r||!r.data)return;var d=r.data;if(d.termsVersion)S.tVer=d.termsVersion;if(d.termsText)S.tTxt=d.termsText;if(d.hourlyPricing){S.hr=d.hourlyPricing;S.hours=S.hr.minHours||1;rHourly();uLck();}});}
+function lPkgs(){S.pSt='loading';rPkgs();req('GET','/api/packages',null,function(e,r){if(e){S.pSt='error';S.pErr=e.message;rPkgs();return;}S.pkgs=(r&&r.data)||[];S.pSt='ready';if(!S.pId&&S.pkgs.length){var pop=null;for(var i=0;i<S.pkgs.length;i+=1)if(S.pkgs[i].isPopular){pop=S.pkgs[i];break;}S.pId=(pop||S.pkgs[0]).id;}rPkgs();});}
+function pMt(l){if(!l||!l.username||!l.password||!/^https?:\/\//i.test(S.ll))return false;var f=$('mlf');f.action=S.ll;$('mtu').value=l.username;$('mtp').value=l.password;$('mtd').value=S.lo||'';f.submit();return true;}
+function rACode(s){var pl=rdCode(s&&s.sessionId)||S.vCode||'';if(pl){Ts('active-voucher-code',pl);Ts('active-voucher-note','Keep this code to reconnect');H($('copy-voucher-btn'),1);H($('active-lost-code-btn'),0);H($('active-voucher-box'),1);return;}if(s&&s.maskedVoucherCode){Ts('active-voucher-code',s.maskedVoucherCode);Ts('active-voucher-note','Code was shown once at payment.');H($('copy-voucher-btn'),0);H($('active-lost-code-btn'),1);H($('active-voucher-box'),1);return;}H($('active-voucher-box'),0);}
+function claimRev(tid,sid,ex){if(!tid||!S.mac||S.vCl[tid])return;S.vCl[tid]=true;req('POST','/api/vouchers/reveal',{transactionId:tid,mac:S.mac},function(e,r){var d=r&&r.data;if(!e&&d&&d.code){svCode(d.code,sid,ex||d.expiresAt);Ts('status-voucher-code',d.code);H($('status-voucher-box'),1);if(S.sess&&S.sess.status==='ACTIVE')rACode(S.sess);}});}
+function uSessText(){var s=S.sess;if(!s||s.status!=='ACTIVE')return;var m=[];if(s.package&&s.package.name)m.push(s.package.name);if(s.package&&typeof s.package.downloadSpeedKbps==='number'&&typeof s.package.uploadSpeedKbps==='number')m.push(fSpd(s.package.downloadSpeedKbps)+' / '+fSpd(s.package.uploadSpeedKbps));if(s.expiresAt)m.push('Expires '+fExp(s.expiresAt));Ts('apm',m.join(' · '));if(!s.expiresAt){Ts('awl','Welcome back');Ts('acd','Connected');return;}var r=Math.floor((new Date(s.expiresAt).getTime()-Date.now())/1000);if(r<=0){ci('sessT');S.sess=null;S.vCode='';sd(LS,KV);H(ac,0);H(fl,1);return;}Ts('awl','Welcome back, '+fTm(r,1)+' left');Ts('acd',fTm(r,0));}
+function rSess(s){ci('sessT');ci('tthT');S.sess=s;if(!s||s.status!=='ACTIVE'){hs([ac,'tether-banner'],0);if(sc.hidden)H(fl,1);return;}stpT();clTx();S.add=false;hs(['add-time-banner',cb,sc,fl],0);H(ac,1);var sus=Boolean(s.tetherSuspended);H($('tether-banner'),sus);if(sus){Ts('tbt',s.tetherMessage||'Hotspot sharing detected. Turn it off to reconnect.');S.tthT=setInterval(function(){chkSt(false);},10000);}var hl=Boolean(s.routerLogin&&S.ll)&&!sus,clL=$('cbl');H($('rlb'),hl);H(clL,!hl&&!sus);if(!hl&&!sus&&/^https?:\/\//i.test(S.lo))clL.href=S.lo;rACode(s);if(!rdCode(s.sessionId)&&!S.vCode&&s.transactionId)claimRev(s.transactionId,s.sessionId,s.expiresAt);uSessText();if(s.expiresAt)S.sessT=setInterval(uSessText,1000);}
+function autoIn(s){if(!s||s.status!=='ACTIVE'||s.tetherSuspended||!s.routerLogin||!S.ll)return;if(sg(SS,KA)!==s.sessionId){ss(SS,KA,s.sessionId);pMt(s.routerLogin);}}
+function stpT(){ci('pollT');ci('stkT');ci('provT');ci('stExT');if(S.sock){try{S.sock.disconnect();}catch(e){}S.sock=null;}}
+function sStp(a,b,c){K($('st1'),'st'+(a?' '+a:''));K($('st2'),'st'+(b?' '+b:''));K($('st3'),'st'+(c?' '+c:''));}
+function sVis(m){H($('spn'),m==='wait');H($('sok'),m==='ok');H($('sno'),m==='no');K($('status-progress'),'prg'+(m==='ok'?' ok':m==='no'?' no':''));}
+function resetUi(){hs(['exb','status-voucher-box',sry,sat],0);hs(['skb',srs],1);T(srs,'Cancel');sVis('wait');sStp('on','','');Ts('ss1','Waiting for PIN confirmation');Ts('ss2','Waiting for M-Pesa confirmation');Ts('ss3','Activating your device on the hotspot');}
+function subS(id,all){if(!id||typeof W.io!=='function')return;try{var s=W.io({transports:['websocket','polling']});S.sock=s;s.on('connect',function(){s.emit('transaction:subscribe',{transactionId:id});});if(all){s.on('payment:updated',function(d){if(d&&d.status==='PAID')onPd(d);else if(d&&d.status==='FAILED')onFl(d.userMessage||d.resultDesc,false,d.failureTitle);});s.on('session:provisioning',function(){K($('st3'),'st on');});}s.on('session:active',onAct);s.on('session:failed',function(d){onDly(d&&d.message);});}catch(e){}}
+function rstSt(){stpT();clTx();S.txId=null;S.rcpt='';S.done=false;hs([sc,cb],0);H(fl,!(S.sess&&S.sess.status==='ACTIVE')||S.add);resetUi();uLck();}
+function onPd(d){if(d&&d.mpesaReceiptNumber)S.rcpt=d.mpesaReceiptNumber;ci('stkT');H($('skb'),0);sStp('ok','ok',S.done?'ok':'on');Ts('ss1','Confirmed on phone');Ts('ss2',S.rcpt?'Receipt: '+S.rcpt:'Payment verified');if(!S.done){Ts('ss3','Authorizing device on WiFi router...');Ts('status-title','Payment confirmed!');Ts('stm','Activating your WiFi now...');}}
+function onFl(rs,to,tl){if(S.done)return;S.done=true;stpT();clTx();hs([cb,'skb','exb','status-voucher-box',sat],0);sVis('no');sStp('no','','');var h=to?'M-Pesa prompt timed out':(tl||'Payment not completed'),b=to?'No confirmation received. Tap Try Again, or use "Already paid?" if you paid.':(rs||'The M-Pesa prompt was cancelled or failed. You have not been charged.');Ts('ss1',h);Ts('status-title',h);Ts('stm',b);hs([sry,srs],1);T(srs,BP);}
+function onAct(d){if(S.done)return;S.done=true;var tid=S.txId||(d&&d.transactionId)||'';stpT();clTx();hs([cb,'skb',sry,srs],0);sVis('ok');sStp('ok','ok','ok');Ts('ss3','Connected');Ts('status-title','You are connected');Ts('stm','Your WiFi pass is active.');H(sat,1);T(srs,BP);var ex=(d&&d.expiresAt)||(d&&d.session&&d.session.expiresAt)||'',sid=(d&&d.sessionId)||(d&&d.session&&d.session.id)||'';if(d&&d.voucher&&d.voucher.code){svCode(d.voucher.code,sid,ex);Ts('status-voucher-code',d.voucher.code);H($('status-voucher-box'),1);}if(tid)claimRev(tid,sid,ex);if(ex){var tk=function(){var r=Math.floor((new Date(ex).getTime()-Date.now())/1000);Ts('exl','Expires '+fExp(ex));Ts('exv',r>0?fTm(r,0)+' left':'Active');};tk();S.stExT=setInterval(tk,1000);Ts('exr',S.rcpt?'Receipt: '+S.rcpt:'');H($('exb'),1);}if(!(d&&!d.loggedInImmediately&&d.routerLogin&&pMt(d.routerLogin)))chkSt(true);}
+function onDly(m){if(S.done)return;S.done=true;stpT();clTx();hs([cb,'skb',sry,sat],0);sVis('no');sStp('ok','ok','no');Ts('ss3','Activation delayed');Ts('status-title','Activation delayed');Ts('stm',m||'Payment succeeded. Wait a moment or use "Already paid?" to retry.');T(srs,BP);H(srs,1);}
+function shConn(id,rc){stpT();S.txId=id||null;S.rcpt=rc||'';S.done=false;hs([ac,sc],0);hs([fl,cb],1);subS(id,false);S.provT=setInterval(function(){chkSt(true);},3000);}
+function pollTx(id,fin){req('GET','/api/payments/'+U(id)+'/status',null,function(e,r){if(e){if(e.status===404)rstSt();else if(fin)onFl('',true);return;}var x=(r&&r.data)||r;if(!x)return;if(x.createdAt&&!S.txAt)S.txAt=new Date(x.createdAt).getTime();if(x.status==='FAILED')onFl(x.userMessage||x.resultDesc,false,x.failureTitle);else if(x.status==='PAID'){onPd(x);if(x.session&&x.session.status==='ACTIVE')onAct({transactionId:id,sessionId:x.session.id,expiresAt:x.session.expiresAt,loggedInImmediately:true});}else if(fin)onFl('',true);});}
+function strtT(id,msg,ms){stpT();S.txId=id;S.txAt=ms||Date.now();S.rcpt='';S.done=false;svTx(id,S.txAt);hs([ac,cb,fl],0);H(sc,1);resetUi();Ts('status-title','Check your phone');Ts('stm',msg||'Check your phone and enter your M-Pesa PIN.');var end=S.txAt+S.stkMs;function tkS(){var r=Math.ceil((end-Date.now())/1000);if(r<=0){Ts('skc','00:00');ci('stkT');pollTx(id,true);return;}Ts('skc',p2(Math.floor(r/60))+':'+p2(r%60));}tkS();S.stkT=setInterval(tkS,1000);subS(id,true);pollTx(id,false);S.pollT=setInterval(function(){pollTx(id,false);},3000);}
+function chkSt(auto){if(!S.mac){var pr=rdTx();if(pr&&pr.txId)strtT(pr.txId,'',pr.ms||0);return;}req('GET','/api/portal/status?mac='+U(S.mac)+(S.ip?'&ip='+U(S.ip):''),null,function(e,r){if(e||!r||!r.data)return;var d=r.data;if(d.state==='ACTIVE'&&d.session){rSess(d.session);if(auto)autoIn(d.session);return;}if(d.state==='PROVISIONING'){if(!S.provT)shConn((d.transaction&&d.transaction.transactionId)||(d.session&&d.session.transactionId)||'',(d.transaction&&d.transaction.mpesaReceiptNumber)||'');return;}if(d.state==='PENDING'&&d.transaction&&d.transaction.transactionId){var c=d.transaction.createdAt?new Date(d.transaction.createdAt).getTime():Date.now();if(S.txId!==d.transaction.transactionId||sc.hidden)strtT(d.transaction.transactionId,'',c);return;}if(S.provT){stpT();H(cb,0);}rSess(null);var p=rdTx();if(p&&p.txId&&!S.txId)strtT(p.txId,'',p.ms||0);});}
+function rSw(d){S.sw=d;if(!d){H($('switch-device-box'),0);S.chId=null;return;}H($('switch-device-box'),1);Ts('swd',(d.packageName||'WiFi')+' ('+(d.maskedBoundMac||'**')+'). Verify '+(d.maskedPhone||'****')+' via SMS to switch it here.');var m=$('swm');if(!d.canSwitchDevice){hs(['swrf','swvf'],0);K(m,'fh err');T(m,d.switchBlockedReason==='SWITCH_COOLDOWN_ACTIVE'?'Wait '+(d.cooldownRemainingSeconds||0)+'s before switching again.':'Maximum of '+(d.maxSwitches||1)+' device switch(es) reached.');return;}K(m,'fh');T(m,'Switches remaining: '+d.switchesRemaining+' / '+d.maxSwitches);H($('swrf'),!S.chId);H($('swvf'),S.chId);}
+function sendOtp(phn){if(!S.sw||!S.sw.sessionId||S.busy)return;post('/api/sessions/switch-device/request',{sessionId:S.sw.sessionId,phone:phn,newMacAddress:S.mac},$('sws'),SS1,SS2,function(e,r){if(e){alrt(e.message);return;}var d=(r&&r.data)||{};S.chId=d.challengeId;S.swPh=phn;swc.value='';rSw(S.sw);alrt('SMS -> '+(d.maskedPhone||S.sw.maskedPhone||''),'info');swc.focus();});}
+function sendLostOtp(phn){if(S.busy)return;post('/api/vouchers/lost-code/request',{phone:phn,mac:S.mac},$('lost-send-btn'),SS1,SS2,function(e,r){if(e){alrt(e.message);return;}var d=(r&&r.data)||{};S.lcId=d.challengeId;S.lcPh=phn;lCd.value='';Ts('lom','6-digit SMS code sent to '+(d.maskedPhone||phn)+'.');hs(['lost-req-form','lost-result-box'],0);H($('lost-ver-form'),1);lCd.focus();});}
+function subStk(u,p,onE){if(S.busy)return;sry.disabled=true;post(u,p,null,'','',function(e,r){sry.disabled=false;if(e){onE(e.message);return;}strtT(r.transactionId||(r.data&&r.data.transactionId),r.data&&r.data.customerMessage,Date.now());});}
+clk('theme-toggle',function(){var n=gThm()==='dark'?'light':'dark';ss(LS,KH,n);aThm(n);});
+clk('open-voucher-btn',function(){openSec('voucher');});clk('open-recover-btn',function(){openSec('recover');});clk('open-lost-code-btn',function(){openSec('lost');});
+clk('cvb',function(){openSec('');});clk('crb',function(){openSec('');});clk('clb',function(){openSec('');});
+clk('vll',function(){openSec('lost');});clk('active-lost-code-btn',function(){H(fl,1);openSec('lost');});
+clk('copy-voucher-btn',function(){cpTxt($('active-voucher-code').textContent,$('copy-voucher-btn'));});clk('status-copy-voucher-btn',function(){cpTxt($('status-voucher-code').textContent,$('status-copy-voucher-btn'));});clk('lost-copy-btn',function(){cpTxt($('lost-new-code').textContent,$('lost-copy-btn'));});
+clk('lost-connect-btn',function(){if(!S.lcCode){chkSt(true);return;}vi.value=S.lcCode;openSec('voucher');$('voucher-form').dispatchEvent(new Event('submit',{cancelable:true}));});
+clk('add-time-btn',function(){setAdd(true);});on(sat,'click',function(){setAdd(true);});clk('cancel-add-time-btn',function(){setAdd(false);});
+clk('open-terms-btn',openTerms);clk('ftb',openTerms);clk('ctb',closeTerms);clk('terms-ok-btn',closeTerms);
+on(tmM,'click',function(e){if(e.target===tmM)closeTerms();});on(D,'keydown',function(e){if((e.key==='Escape'||e.keyCode===27)&&!tmM.hidden)closeTerms();});
+on(ph,'input',function(){cPh(false);});on(ph,'blur',function(){cPh(false);});
+clk('rlb',function(){if(S.sess&&S.sess.routerLogin)pMt(S.sess.routerLogin);});
+on(srs,'click',function(){rstSt();chkSt(false);});on(sry,'click',function(){if(!S.lastPay){rstSt();return;}subStk(S.lastUrl,S.lastPay,function(m){rstSt();alrt(m,'error');});});
+clk('hdb',function(){if(S.hours>S.hr.minHours){S.hours-=1;S.mode='hourly';rPkgs();}});clk('hib',function(){if(S.hours<S.hr.maxHours){S.hours+=1;S.mode='hourly';rPkgs();}});clk('hsb',function(){S.mode='hourly';rPkgs();});
+sub('checkout-form',1,function(){var phn=cPh(true);if(!phn){ph.focus();return;}ss(LS,KP,phn);var isHr=S.mode==='hourly'&&S.hr.enabled;if(!isHr&&!S.pId){alrt('Select a plan and enter phone');return;}var p=isHr?{hours:S.hours,phone:phn,mac:S.mac}:{packageId:S.pId,phone:phn,mac:S.mac};if(S.add)p.addTime=true;S.lastPay=p;S.lastUrl=isHr?'/api/payments/hourly-stk-push':'/api/payments/stk-push';subStk(S.lastUrl,p,function(m){alrt(m);});});
+sub('voucher-form',1,function(){var c=trm(vi.value).replace(/[\s-]+/g,'').toUpperCase();if(!/^[A-Z0-9]{6,32}$/.test(c)){alrt('Invalid or expired code');vi.focus();return;}var p={code:c,mac:S.mac},sp=sg(LS,KP);if(sp)p.phone=sp;post('/api/vouchers/redeem',p,$('voucher-submit-btn'),'Checking code...','Connect with Code',function(er,r){if(er){if(er.code==='SESSION_BOUND_TO_OTHER_DEVICE'&&er.details){openSec('recover');rSw(er.details);return;}alrt(er.message);return;}vi.value='';doneConn(r&&r.data,'');});});
+sub('reconnect-form',1,function(){rSw(null);var v=trm(ri.value);if(!v){alrt('Enter your phone number or M-Pesa receipt.');ri.focus();return;}post('/api/portal/recover',{identifier:v,mac:S.mac},$('rsb'),'Checking payment...','Find & Restore Pass',function(er,r){if(er){if(er.code==='SESSION_BOUND_TO_OTHER_DEVICE'&&er.details){if(nPh(v))swp.value=v;rSw(er.details);return;}if(er.code==='PAYMENT_PENDING'&&er.details&&er.details.transactionId){strtT(er.details.transactionId,'',Date.now());return;}alrt(er.message);return;}doneConn(r&&r.data,'Welcome back! WiFi restored.');});});
+sub('swrf',0,function(){var phn=nPh(swp.value);if(!phn){alrt(MP);swp.focus();return;}sendOtp(phn);});
+clk('swr',function(){clrA();var phn=S.swPh||nPh(swp.value);if(!phn){S.chId=null;rSw(S.sw);swp.focus();return;}sendOtp(phn);});
+sub('swvf',0,function(){if(!S.chId)return;var cd=chkOtp(swc);if(!cd)return;post('/api/sessions/switch-device/verify',{challengeId:S.chId,code:cd,macAddress:S.mac},$('swv'),'Switching device...','Verify & Switch Device',function(er,r){if(er){alrt(er.message);return;}rSw(null);doneConn(r&&r.data,'Device switched! Connecting...');});});
+sub('lost-req-form',1,function(){var phn=nPh(lPh.value);if(!phn){alrt(MP);lPh.focus();return;}sendLostOtp(phn);});
+clk('lrb',function(){clrA();var phn=S.lcPh||nPh(lPh.value);if(!phn){H($('lost-req-form'),1);H($('lost-ver-form'),0);lPh.focus();return;}sendLostOtp(phn);});
+sub('lost-ver-form',0,function(){if(!S.lcId)return;var cd=chkOtp(lCd);if(!cd)return;post('/api/vouchers/lost-code/verify',{challengeId:S.lcId,code:cd,mac:S.mac},$('lost-verify-btn'),'Issuing replacement...','Verify & Issue Replacement Code',function(er,r){if(er){alrt(er.message);return;}var d=(r&&r.data)||{};S.lcId=null;S.lcCode=d.code||'';if(d.code){svCode(d.code,d.sessionId,d.expiresAt);Ts('lost-new-code',d.code);hs(['lost-ver-form','lost-req-form'],0);H($('lost-result-box'),1);if(S.sess&&S.sess.status==='ACTIVE')rACode(S.sess);}});});
 on(W,'online',uOff);on(W,'offline',uOff);
 aThm(sg(LS,KH));uOff();uLck();lCfg();lPkgs();chkSt(true);
 })();

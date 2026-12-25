@@ -10,6 +10,7 @@ import { logger } from '../lib/logger.js';
 import { normalizeKenyanPhone } from '../lib/normalizers.js';
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
+import { extractVoucherLast4, maskVoucherLast4 } from '../lib/voucherCrypto.js';
 import { jobQueues } from '../jobs/queues.js';
 import { realtimeEvents } from '../sockets/index.js';
 import {
@@ -377,12 +378,28 @@ export function createSessionService({
           status: 'EXPIRED',
         });
       } else if (session.status === 'ACTIVE') {
+        let maskedVoucherCode = null;
+        if (prismaClient.voucher?.findFirst) {
+          const activeVoucher = await prismaClient.voucher
+            .findFirst({
+              where: { boundSessionId: session.id, source: 'PAYMENT', status: 'ACTIVE' },
+              orderBy: { issuedAt: 'desc' },
+              select: { codeLast4: true, codePrefix: true },
+            })
+            .catch(() => null);
+          if (activeVoucher) {
+            maskedVoucherCode = maskVoucherLast4(
+              activeVoucher.codeLast4 || extractVoucherLast4(activeVoucher.codePrefix),
+            );
+          }
+        }
         return {
           state: 'ACTIVE',
           session: {
             ...formatPublicSession(session, now, evaluateSwitchEligibility(session, now), {
               showSpeedOnPortal,
             }),
+            ...(maskedVoucherCode ? { maskedVoucherCode } : {}),
             routerLogin: {
               username: session.routerUsername,
               password: session.routerPassword,

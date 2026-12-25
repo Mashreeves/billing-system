@@ -168,6 +168,7 @@ async function runE2E() {
   const { createPricingService } = await import('../../src/services/pricing.service.js');
   const { createSessionService } = await import('../../src/services/session.service.js');
   const { createSmsService } = await import('../../src/services/sms.js');
+  const { createVoucherService } = await import('../../src/services/voucher.service.js');
   const { createRealtimeEmitter, initSocketServer } = await import('../../src/sockets/index.js');
 
   const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -215,10 +216,15 @@ async function runE2E() {
       log: silentLogger,
     });
 
+    let voucherSvc = null;
     const authorizeProcessor = createAuthorizeSessionProcessor({
       prismaClient: testPrisma,
       router: mockRouter,
       notifications: notifSvc,
+      vouchers: {
+        issuePaymentVoucherForTransaction: (args) =>
+          voucherSvc.issuePaymentVoucherForTransaction(args),
+      },
       realtime,
       log: silentLogger,
     });
@@ -240,6 +246,16 @@ async function runE2E() {
       sms,
       notifications: notifSvc,
       pricing: pricingSvc,
+      log: silentLogger,
+    });
+
+    voucherSvc = createVoucherService({
+      prismaClient: testPrisma,
+      sessions: sessionSvc,
+      queues: inlineQueues,
+      pricing: pricingSvc,
+      notifications: notifSvc,
+      sms,
       log: silentLogger,
     });
 
@@ -289,6 +305,7 @@ async function runE2E() {
       prismaClient: testPrisma,
       billingService: billingSvc,
       sessionService: sessionSvc,
+      voucherService: voucherSvc,
       pricingService: pricingSvc,
       dashboardService: dashboardSvc,
       adminService: adminSvc,
@@ -393,24 +410,92 @@ async function runE2E() {
     });
     assert.equal(cbRes.status, 200);
 
-    // Watch live UI automatically advance to active session card ("You are connected" + "Welcome back" + "Add time")
+    // Watch live UI automatically advance to active session card ("You are connected" + "Welcome back" + post-payment voucher code + "Add time")
     await portalPage.waitForSelector('#active-session-card:not([hidden])', { timeout: 10000 });
     const activeHeading = await portalPage.locator('#active-session-card').innerText();
     assert.match(activeHeading, /You are connected/i);
     assert.match(activeHeading, /Welcome back/i);
     assert.equal(await portalPage.locator('#add-time-btn').isVisible(), true, 'Expected visible Add time button');
 
-    // Clicking "Add time" reveals plans underneath while keeping live connected banner visible
+    // Stage B: Post-payment voucher code shown on the connected screen with Copy button & "Keep this code to reconnect"
+    await portalPage.waitForSelector('#active-voucher-box:not([hidden])', { timeout: 5000 });
+    const issuedCode = (await portalPage.locator('#active-voucher-code').innerText()).trim();
+    assert.match(
+      issuedCode,
+      /^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{4}$/,
+      `Expected 12-char grouped voucher code, got "${issuedCode}"`,
+    );
+    assert.equal(await portalPage.locator('#copy-voucher-btn').isVisible(), true, 'Expected Copy button next to reconnect code');
+    assert.match(await portalPage.locator('#active-voucher-note').innerText(), /Keep this code to reconnect/i);
+    await portalPage.click('#copy-voucher-btn');
+
+    // Clicking "Add time" reveals plans underneath with Add Time mode banner & cancels back cleanly
     await portalPage.click('#add-time-btn');
     await portalPage.waitForSelector('#portal-flow:not([hidden])');
+    await portalPage.waitForSelector('#add-time-banner:not([hidden])');
+    assert.match(await portalPage.locator('#pay-submit-btn').innerText(), /Add Time/i);
     assert.equal(await portalPage.locator('#active-session-card').isVisible(), true);
+    await portalPage.click('#cancel-add-time-btn');
+    await portalPage.waitForSelector('#portal-flow', { state: 'hidden' });
 
-    // Reload portal -> returning customer auto-detected immediately without payment screen
+    // Reload portal on SAME browser -> auto-detected & exact same voucher code restored from localStorage
     await portalPage.reload({ waitUntil: 'networkidle' });
     await portalPage.waitForSelector('#active-session-card:not([hidden])', { timeout: 10000 });
+    await portalPage.waitForSelector('#active-voucher-box:not([hidden])', { timeout: 5000 });
+    assert.equal(
+      (await portalPage.locator('#active-voucher-code').innerText()).trim(),
+      issuedCode,
+      'Expected exact same reconnect code persisted in localStorage across reload',
+    );
     assert.equal(portalErrors.length, 0, `Portal console/page errors: ${portalErrors.join('; ')}`);
     await portalContext.close();
-    console.log('[e2e] PASS: Portal flow (checkout -> callback -> live connected -> reload auto-detect, 0 console errors)');
+
+    // Stage B security check: fresh browser (empty localStorage) on SAME MAC NEVER receives plain code from server again
+    const freshSameMacCtx = await browser.newContext();
+    const freshSameMacPage = await freshSameMacCtx.newPage();
+    const freshErrors = [];
+    freshSameMacPage.on('console', (msg) => {
+      if (msg.type() === 'error') freshErrors.push(msg.text());
+    });
+    freshSameMacPage.on('pageerror', (err) => freshErrors.push(err.message));
+
+    await freshSameMacPage.goto(`${baseUrl}/portal?mac=${encodeURIComponent(e2eMac)}&ip=10.5.50.77`, {
+      waitUntil: 'networkidle',
+    });
+    await freshSameMacPage.waitForSelector('#active-voucher-box:not([hidden])', { timeout: 10000 });
+    const maskedShown = (await freshSameMacPage.locator('#active-voucher-code').innerText()).trim();
+    assert.equal(maskedShown, `••••-••••-${issuedCode.slice(-4)}`, 'Server must NEVER return plain code a second time');
+    assert.equal(await freshSameMacPage.locator('#copy-voucher-btn').isVisible(), false);
+    assert.equal(await freshSameMacPage.locator('#active-lost-code-btn').isVisible(), true);
+
+    // Clicking "Lost your code? Get a replacement" opens the SMS OTP replacement panel cleanly
+    await freshSameMacPage.click('#active-lost-code-btn');
+    await freshSameMacPage.waitForSelector('#panel-lost-code:not([hidden])');
+    assert.equal(await freshSameMacPage.locator('#lost-req-form').isVisible(), true);
+    assert.equal(freshErrors.length, 0, `Fresh-browser portal errors: ${freshErrors.join('; ')}`);
+    await freshSameMacCtx.close();
+
+    // Stage B unknown-MAC check: Enter voucher code, Already paid (with Randomised MAC note), and Lost your code panels open cleanly
+    const unknownMacCtx = await browser.newContext();
+    const unknownMacPage = await unknownMacCtx.newPage();
+    const unknownErrors = [];
+    unknownMacPage.on('console', (msg) => {
+      if (msg.type() === 'error') unknownErrors.push(msg.text());
+    });
+    unknownMacPage.on('pageerror', (err) => unknownErrors.push(err.message));
+    await unknownMacPage.goto(`${baseUrl}/portal?mac=AA:BB:CC:DD:FE:01&ip=10.5.50.88`, { waitUntil: 'networkidle' });
+    await unknownMacPage.waitForSelector('.pkg-card');
+    await unknownMacPage.click('#open-voucher-btn');
+    await unknownMacPage.waitForSelector('#panel-voucher:not([hidden])');
+    await unknownMacPage.click('#open-recover-btn');
+    await unknownMacPage.waitForSelector('#panel-reconnect:not([hidden])');
+    assert.match(await unknownMacPage.locator('#panel-reconnect').innerText(), /Randomised MAC/i);
+    await unknownMacPage.click('#open-lost-code-btn');
+    await unknownMacPage.waitForSelector('#panel-lost-code:not([hidden])');
+    assert.equal(unknownErrors.length, 0, `Unknown-MAC portal errors: ${unknownErrors.join('; ')}`);
+    await unknownMacCtx.close();
+
+    console.log('[e2e] PASS: Portal flow (checkout -> callback -> live code + Copy + localStorage -> masked on fresh browser -> Add time -> Enter/Recover/Lost panels, 0 console errors)');
 
     // =========================================================================
     // FLOW 2: Admin Login -> Overview -> Transactions -> Sessions Revoke -> Tether & Notifications

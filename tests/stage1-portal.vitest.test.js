@@ -280,12 +280,28 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(css).toContain('@keyframes shm');
     expect(css).toContain('@keyframes chkDraw');
 
-    // Stage 2 UI elements: skeleton cards, waiting progress bar, connected check & Add time
+    // Stage 2 & Stage B UI elements: skeleton cards, waiting progress bar, connected voucher code + Copy, Add time, Enter code, Lost code OTP, Randomised MAC guidance
     expect(html).toContain('sk-card');
     expect(html).toContain('id="status-progress"');
     expect(html).toContain('Check your phone and enter your M-Pesa PIN.');
     expect(html).toContain('You are connected');
     expect(html).toContain('id="add-time-btn"');
+    expect(html).toContain('id="add-time-banner"');
+    expect(html).toContain('id="active-voucher-box"');
+    expect(html).toContain('id="active-voucher-code"');
+    expect(html).toContain('id="copy-voucher-btn"');
+    expect(html).toContain('Keep this code to reconnect');
+    expect(html).toContain('id="active-lost-code-btn"');
+    expect(html).toContain('id="status-voucher-box"');
+    expect(html).toContain('id="open-voucher-btn"');
+    expect(html).toContain('Enter your voucher code');
+    expect(html).toContain('id="open-lost-code-btn"');
+    expect(html).toContain('id="panel-lost-code"');
+    expect(html).toContain('id="lost-req-form"');
+    expect(html).toContain('id="lost-ver-form"');
+    expect(html).toContain('id="lost-result-box"');
+    expect(html).toContain('Randomised MAC');
+    expect(html).toContain('Private Wi-Fi Address');
 
     // Measure total uncompressed portal page weight (HTML + CSS + JS + SVG + socket.io.min.js)
     const [jsRes, logoRes, sioMinBuf] = await Promise.all([
