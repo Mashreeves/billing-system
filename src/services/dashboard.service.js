@@ -236,6 +236,10 @@ export function createDashboardService({
     const txRouterFilter = routerId ? { routerId } : {};
     const sessRouterFilter = routerId ? { routerId } : {};
 
+    const last24h = new Date(nowMs - DAY_MS);
+    const hasVoucherCount = Boolean(prismaClient.voucher?.count);
+    const hasSecurityEventCount = Boolean(prismaClient.voucherSecurityEvent?.count);
+
     const [
       totalUsers,
       allPaidFirstTxRows,
@@ -251,6 +255,16 @@ export function createDashboardService({
       prevPeriodSessions,
       flaggedForReviewCount,
       suspendedForTetherCount,
+      codesIssuedToday,
+      paymentIssuedToday,
+      batchIssuedToday,
+      activeCodesCount,
+      unusedBatchCodesCount,
+      expiredCodesToday,
+      failedRedemptionsToday,
+      failedRedemptions24h,
+      lockoutsToday,
+      lockouts24h,
     ] = await Promise.all([
       prismaClient.customer.count(),
       prismaClient.transaction.findMany({
@@ -369,6 +383,70 @@ export function createDashboardService({
       prismaClient.session.count({
         where: { ...sessRouterFilter, status: 'ACTIVE', isSuspendedForTether: true },
       }),
+      hasVoucherCount
+        ? prismaClient.voucher.count({ where: { issuedAt: { gte: todayStart } } }).catch(() => 0)
+        : Promise.resolve(0),
+      hasVoucherCount
+        ? prismaClient.voucher
+            .count({ where: { source: 'PAYMENT', issuedAt: { gte: todayStart } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasVoucherCount
+        ? prismaClient.voucher
+            .count({ where: { source: 'ADMIN_BATCH', issuedAt: { gte: todayStart } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasVoucherCount
+        ? prismaClient.voucher
+            .count({
+              where: {
+                status: 'ACTIVE',
+                OR: [{ expiresAt: { gt: now } }, { expiresAt: null }],
+              },
+            })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasVoucherCount
+        ? prismaClient.voucher
+            .count({
+              where: {
+                source: 'ADMIN_BATCH',
+                status: 'UNUSED',
+                OR: [{ expiresAt: { gt: now } }, { expiresAt: null }],
+              },
+            })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasVoucherCount
+        ? prismaClient.voucher
+            .count({
+              where: {
+                status: 'EXPIRED',
+                updatedAt: { gte: todayStart },
+              },
+            })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasSecurityEventCount
+        ? prismaClient.voucherSecurityEvent
+            .count({ where: { eventType: 'FAILED_REDEEM', createdAt: { gte: todayStart } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasSecurityEventCount
+        ? prismaClient.voucherSecurityEvent
+            .count({ where: { eventType: 'FAILED_REDEEM', createdAt: { gte: last24h } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasSecurityEventCount
+        ? prismaClient.voucherSecurityEvent
+            .count({ where: { eventType: 'LOCKOUT_TRIGGERED', createdAt: { gte: todayStart } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
+      hasSecurityEventCount
+        ? prismaClient.voucherSecurityEvent
+            .count({ where: { eventType: 'LOCKOUT_TRIGGERED', createdAt: { gte: last24h } } })
+            .catch(() => 0)
+        : Promise.resolve(0),
     ]);
 
     // First PAID timestamp per customer across all history (for New Users & New vs Returning)
@@ -722,6 +800,18 @@ export function createDashboardService({
         },
         arpuKes: calcChangeMetric(arpuCurrent, arpuPrev),
         avgSessionMinutes: calcChangeMetric(avgSessCurrent, avgSessPrev),
+        vouchers: {
+          issuedToday: codesIssuedToday,
+          paymentIssuedToday,
+          batchIssuedToday,
+          activeCodes: activeCodesCount,
+          unusedBatchCodes: unusedBatchCodesCount,
+          expiredToday: expiredCodesToday,
+          failedRedemptionsToday,
+          failedRedemptions24h,
+          lockoutsToday,
+          lockouts24h,
+        },
       },
       charts: {
         revenueSeries: {
@@ -761,6 +851,7 @@ export function createDashboardService({
         offlineRoutersCount: routersOffline,
         stuckPendingCount,
         flaggedForReviewCount,
+        voucherLockouts24h: lockouts24h,
         items: paidNotConnectedItems.slice(0, 8),
       },
       routers: routerFilterOptions,
@@ -1352,10 +1443,21 @@ export function createDashboardService({
   }
 
   /**
-   * Vouchers admin management — strictly SHA-256 hashes at rest; plaintext returned ONCE on batch creation.
+   * Vouchers admin management — supports BOTH PAYMENT and ADMIN_BATCH sources.
+   * Strictly HMAC-SHA256 hashes at rest; returns ONLY masked codes (••••-••••-XXXX).
+   * Plain PAYMENT codes can NEVER be viewed after issuance; batch codes are shown once on creation.
    */
-  async function listVouchers({ status, packageId, batchId, search, page = 1, limit = 20 } = {}) {
+  async function listVouchers({
+    source,
+    status,
+    packageId,
+    batchId,
+    search,
+    page = 1,
+    limit = 20,
+  } = {}) {
     const where = {
+      ...(source ? { source } : {}),
       ...(status ? { status } : {}),
       ...(packageId ? { packageId } : {}),
       ...(batchId ? { batchId } : {}),
@@ -1363,51 +1465,99 @@ export function createDashboardService({
 
     if (search) {
       const trimmed = search.trim();
+      const upper = trimmed.toUpperCase();
       where.OR = [
+        { codeLast4: { contains: upper, mode: 'insensitive' } },
         { codePrefix: { contains: trimmed, mode: 'insensitive' } },
         { batchId: { contains: trimmed, mode: 'insensitive' } },
-        { redeemedByMac: { contains: trimmed, mode: 'insensitive' } },
+        { boundMacAddress: { contains: upper, mode: 'insensitive' } },
+        { redeemedByMac: { contains: upper, mode: 'insensitive' } },
+        { boundPhone: { contains: trimmed, mode: 'insensitive' } },
+        { transaction: { mpesaReceiptNumber: { contains: upper, mode: 'insensitive' } } },
       ];
     }
 
     const skip = (page - 1) * limit;
-    const [items, total] = await Promise.all([
+    const [items, total, paymentCount, adminBatchCount, activeCount] = await Promise.all([
       prismaClient.voucher.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ issuedAt: 'desc' }, { createdAt: 'desc' }],
         skip,
         take: limit,
         select: {
           id: true,
+          source: true,
           batchId: true,
           codePrefix: true,
+          codeLast4: true,
           status: true,
+          issuedAt: true,
           expiresAt: true,
           redeemedAt: true,
           redeemedByMac: true,
+          boundSessionId: true,
+          boundMacAddress: true,
+          boundPhone: true,
+          transactionId: true,
+          revokedAt: true,
+          revokedReason: true,
+          revokedByAdminId: true,
           createdById: true,
           createdAt: true,
-          package: { select: { id: true, code: true, name: true, priceKes: true, durationMinutes: true } },
+          package: {
+            select: { id: true, code: true, name: true, priceKes: true, durationMinutes: true },
+          },
+          transaction: {
+            select: { id: true, mpesaReceiptNumber: true, amountKes: true, phone: true },
+          },
+          boundSession: {
+            select: { id: true, status: true, macAddress: true, expiresAt: true },
+          },
         },
       }),
       prismaClient.voucher.count({ where }),
+      prismaClient.voucher.count({ where: { source: 'PAYMENT' } }).catch(() => 0),
+      prismaClient.voucher.count({ where: { source: 'ADMIN_BATCH' } }).catch(() => 0),
+      prismaClient.voucher.count({ where: { status: 'ACTIVE' } }).catch(() => 0),
     ]);
 
-    const safeItems = items.map((v) => ({
-      id: v.id,
-      batchId: v.batchId ?? null,
-      codePrefix: v.codePrefix,
-      status: v.status,
-      expiresAt: v.expiresAt ?? null,
-      redeemedAt: v.redeemedAt ?? null,
-      redeemedByMac: v.redeemedByMac ?? null,
-      createdById: v.createdById ?? null,
-      createdAt: v.createdAt,
-      package: v.package ?? null,
-    }));
+    const safeItems = items.map((v) => {
+      const last4 = v.codeLast4 || extractVoucherLast4(v.codePrefix);
+      const maskedCode = last4 ? maskVoucherLast4(last4) : `${v.codePrefix || '••••'}-****`;
+      return {
+        id: v.id,
+        source: v.source || 'ADMIN_BATCH',
+        batchId: v.batchId ?? null,
+        codePrefix: v.codePrefix,
+        codeLast4: last4,
+        maskedCode,
+        status: v.status,
+        issuedAt: v.issuedAt || v.createdAt,
+        expiresAt: v.expiresAt ?? null,
+        redeemedAt: v.redeemedAt ?? null,
+        redeemedByMac: v.redeemedByMac ?? null,
+        boundSessionId: v.boundSessionId ?? null,
+        boundMacAddress: v.boundMacAddress ?? v.boundSession?.macAddress ?? v.redeemedByMac ?? null,
+        boundPhone: v.boundPhone ?? v.transaction?.phone ?? null,
+        transactionId: v.transactionId ?? null,
+        revokedAt: v.revokedAt ?? null,
+        revokedReason: v.revokedReason ?? null,
+        createdById: v.createdById ?? null,
+        createdAt: v.createdAt,
+        package: v.package ?? null,
+        transaction: v.transaction ?? null,
+        boundSession: v.boundSession ?? null,
+      };
+    });
 
     return {
       items: safeItems,
+      summary: {
+        total,
+        paymentCount,
+        adminBatchCount,
+        activeCount,
+      },
       pagination: {
         page,
         limit,
@@ -1535,7 +1685,122 @@ export function createDashboardService({
       metadata: { batchId: existing.batchId, codePrefix: existing.codePrefix },
     });
 
+    await invalidateCache?.().catch(() => {});
     return updated;
+  }
+
+  /**
+   * Revoke any ACTIVE or UNUSED voucher (PAYMENT or ADMIN_BATCH) with a mandatory reason.
+   * If linked to an ACTIVE/PROVISIONING session, disconnects and revokes the session on the router.
+   * Audit-logged without ever recording a plaintext code.
+   */
+  async function revokeVoucher(voucherId, { reason, admin = null, ipAddress = null } = {}) {
+    const cleanReason = String(reason || '').trim().slice(0, 300);
+    if (cleanReason.length < 3) {
+      throw new BadRequestError('Revocation reason is required (at least 3 characters)');
+    }
+
+    const existing = await prismaClient.voucher.findUnique({
+      where: { id: voucherId },
+      select: {
+        id: true,
+        source: true,
+        status: true,
+        codePrefix: true,
+        codeLast4: true,
+        batchId: true,
+        boundSessionId: true,
+        boundMacAddress: true,
+        transactionId: true,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundError('Voucher not found');
+    }
+
+    if (['EXPIRED', 'REVOKED', 'CANCELLED', 'REPLACED'].includes(existing.status)) {
+      throw new ConflictError(`Cannot revoke voucher because its status is ${existing.status}`);
+    }
+
+    const now = new Date();
+    const last4 = existing.codeLast4 || extractVoucherLast4(existing.codePrefix);
+    const maskedCode = last4 ? maskVoucherLast4(last4) : existing.codePrefix;
+
+    let sessionRevoked = false;
+    if (existing.boundSessionId && sessions?.revokeSession) {
+      try {
+        const sessRes = await sessions.revokeSession(existing.boundSessionId, {
+          reason: `Voucher revoked: ${cleanReason}`,
+        });
+        sessionRevoked = Boolean(sessRes?.revoked);
+      } catch (err) {
+        log.warn(
+          { err: err.message, voucherId, sessionId: existing.boundSessionId },
+          'Session revoke during voucher revocation skipped or already ended',
+        );
+      }
+    }
+
+    const updated = await prismaClient.voucher.update({
+      where: { id: voucherId },
+      data: {
+        status: 'REVOKED',
+        revokedAt: now,
+        revokedReason: cleanReason,
+        revokedByAdminId: admin?.id || null,
+      },
+      select: {
+        id: true,
+        source: true,
+        batchId: true,
+        codePrefix: true,
+        codeLast4: true,
+        status: true,
+        issuedAt: true,
+        expiresAt: true,
+        revokedAt: true,
+        revokedReason: true,
+        boundSessionId: true,
+        boundMacAddress: true,
+      },
+    });
+
+    await writeAuditLog({
+      admin,
+      action: 'VOUCHER_REVOKED',
+      targetType: 'VOUCHER',
+      targetId: voucherId,
+      ipAddress,
+      metadata: {
+        source: existing.source || 'ADMIN_BATCH',
+        maskedCode,
+        batchId: existing.batchId || null,
+        boundSessionId: existing.boundSessionId || null,
+        boundMacAddress: existing.boundMacAddress || null,
+        sessionRevoked,
+        reason: cleanReason,
+      },
+    });
+
+    await invalidateCache?.().catch(() => {});
+    if (realtime?.emitAdminUpdate) {
+      realtime.emitAdminUpdate({
+        reason: 'voucher-revoked',
+        voucherId,
+        sessionId: existing.boundSessionId || null,
+      });
+    }
+
+    log.info(
+      { adminId: admin?.id, voucherId, source: existing.source, maskedCode, sessionRevoked },
+      'Admin revoked voucher',
+    );
+
+    return {
+      ...updated,
+      maskedCode,
+      sessionRevoked,
+    };
   }
 
   /**
@@ -2287,6 +2552,7 @@ export function createDashboardService({
     listVouchers,
     createVoucherBatch,
     cancelVoucher,
+    revokeVoucher,
     getReports,
     exportReportsCsv,
     listAuditLogs,

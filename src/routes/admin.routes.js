@@ -37,6 +37,7 @@ import {
   reportsQuerySchema,
   resetStaffPasswordBodySchema,
   revokeSessionBodySchema,
+  revokeVoucherBodySchema,
   sendTestSmsBodySchema,
   statsSummaryQuerySchema,
   tetherSessionActionBodySchema,
@@ -166,6 +167,12 @@ export function createAdminRouter({
     requireStaffWrite,
     validate({ params: uuidIdParamsSchema }),
     controller.cancelVoucher,
+  );
+  router.post(
+    '/vouchers/:id/revoke',
+    requireStaffWrite,
+    validate({ params: uuidIdParamsSchema, body: revokeVoucherBodySchema }),
+    controller.revokeVoucher,
   );
 
   // Revenue reports & CSV export

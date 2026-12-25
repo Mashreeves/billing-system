@@ -9,6 +9,7 @@ import { LoginPage, sanitizeInternalPath } from '../pages/LoginPage';
 import { NotificationsPage } from '../pages/NotificationsPage';
 import { TetherPage } from '../pages/TetherPage';
 import { NeedsAttentionPage } from '../pages/NeedsAttentionPage';
+import { VouchersPage } from '../pages/VouchersPage';
 
 // Mock useAuth & useAdminLive cleanly for isolated component tests
 const mockAuthState = {
@@ -301,6 +302,107 @@ describe('Admin Component Tests (Stage G)', () => {
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/admin/needs-attention/tx-urgent-1/connect',
         expect.objectContaining({ method: 'POST' }),
+      );
+    });
+  });
+
+  it('VouchersPage: lists PAYMENT & ADMIN_BATCH masked codes only and revokes with a mandatory reason', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/admin/packages')) {
+        return new Response(
+          JSON.stringify({
+            data: [{ id: 'p1', code: '1HR', name: '1 Hour Express', priceKes: 10 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/admin/vouchers/v-pay-1/revoke') && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            data: { id: 'v-pay-1', maskedCode: '••••-••••-4TRH', status: 'REVOKED', sessionRevoked: true },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/api/admin/vouchers')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'v-pay-1',
+                source: 'PAYMENT',
+                batchId: null,
+                codePrefix: '••••-••••-4TRH',
+                codeLast4: '4TRH',
+                maskedCode: '••••-••••-4TRH',
+                status: 'ACTIVE',
+                issuedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+                redeemedAt: null,
+                redeemedByMac: null,
+                boundSessionId: 'sess-1',
+                boundMacAddress: 'AA:BB:CC:DD:EE:44',
+                boundPhone: '254712345678',
+                createdById: null,
+                createdAt: new Date().toISOString(),
+                package: { id: 'p1', code: '1HR', name: '1 Hour Express', priceKes: 10, durationMinutes: 60 },
+                transaction: { id: 'tx-1', mpesaReceiptNumber: 'QGR4TRH99', amountKes: 10, phone: '254712345678' },
+              },
+              {
+                id: 'v-batch-1',
+                source: 'ADMIN_BATCH',
+                batchId: 'BATCH-20261224-ABC',
+                codePrefix: '••••-••••-9QXD',
+                codeLast4: '9QXD',
+                maskedCode: '••••-••••-9QXD',
+                status: 'UNUSED',
+                issuedAt: new Date().toISOString(),
+                expiresAt: null,
+                redeemedAt: null,
+                redeemedByMac: null,
+                boundMacAddress: null,
+                boundPhone: null,
+                createdById: 'admin-1',
+                createdAt: new Date().toISOString(),
+                package: { id: 'p1', code: '1HR', name: '1 Hour Express', priceKes: 10, durationMinutes: 60 },
+              },
+            ],
+            meta: { page: 1, limit: 20, total: 2, totalPages: 1 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    renderWithProviders(<VouchersPage />);
+
+    expect(await screen.findByText('••••-••••-4TRH')).toBeInTheDocument();
+    expect(screen.getByText('••••-••••-9QXD')).toBeInTheDocument();
+    expect(screen.getByText('AA:BB:CC:DD:EE:44')).toBeInTheDocument();
+    expect(screen.getByText('QGR4TRH99')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Filter by voucher source/i)).toBeInTheDocument();
+
+    const revokeButtons = screen.getAllByRole('button', { name: /Revoke/i });
+    fireEvent.click(revokeButtons[0]);
+
+    const reasonBox = await screen.findByLabelText(/Revocation Reason/i);
+    const confirmBtn = screen.getByRole('button', { name: /Confirm Revoke/i });
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.change(reasonBox, { target: { value: 'Refund processed by operator' } });
+    expect(confirmBtn).not.toBeDisabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/vouchers/v-pay-1/revoke',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ reason: 'Refund processed by operator' }),
+        }),
       );
     });
   });

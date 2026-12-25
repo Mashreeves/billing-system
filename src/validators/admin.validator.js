@@ -369,12 +369,25 @@ export const connectNeedsAttentionBodySchema = z
 
 export const listVouchersQuerySchema = z
   .object({
-    status: z.enum(['UNUSED', 'REDEEMED', 'CANCELLED']).optional(),
+    source: z.enum(['ADMIN_BATCH', 'PAYMENT']).optional(),
+    status: z
+      .enum(['UNUSED', 'ACTIVE', 'REDEEMED', 'EXPIRED', 'REVOKED', 'REPLACED', 'CANCELLED'])
+      .optional(),
     packageId: z.string().uuid('packageId must be a valid UUID').optional(),
     batchId: z.string().trim().max(64).optional(),
     search: z.string().trim().max(64).optional(),
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .strict();
+
+export const revokeVoucherBodySchema = z
+  .object({
+    reason: z
+      .string({ required_error: 'reason is required' })
+      .trim()
+      .min(3, 'Enter a revocation reason (at least 3 characters)')
+      .max(300, 'Reason must be at most 300 characters'),
   })
   .strict();
 

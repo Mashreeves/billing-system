@@ -124,7 +124,10 @@ export function createAdminController(
 
   const listVouchers = asyncHandler(async (req, res) => {
     const result = await dashboardService.listVouchers(req.query);
-    res.status(200).json({ data: result.items, meta: result.pagination });
+    res.status(200).json({
+      data: result.items,
+      meta: { ...result.pagination, ...(result.summary ? { summary: result.summary } : {}) },
+    });
   });
 
   const createVoucherBatch = asyncHandler(async (req, res) => {
@@ -137,6 +140,15 @@ export function createAdminController(
 
   const cancelVoucher = asyncHandler(async (req, res) => {
     const result = await dashboardService.cancelVoucher(req.params.id, {
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: result });
+  });
+
+  const revokeVoucher = asyncHandler(async (req, res) => {
+    const result = await dashboardService.revokeVoucher(req.params.id, {
+      reason: req.body.reason,
       admin: req.admin,
       ipAddress: cleanRequestIp(req),
     });
@@ -404,6 +416,7 @@ export function createAdminController(
     listVouchers,
     createVoucherBatch,
     cancelVoucher,
+    revokeVoucher,
     getReports,
     exportReportsCsv,
     listAuditLogs,

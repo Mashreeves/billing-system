@@ -572,6 +572,26 @@ export function createMikrotikRouter({
           const droppedConnectionsCount =
             targetIps.length > 0 ? await dropTrackedConnections(conn, targetIps) : 0;
 
+          // Best-effort: remove matching hotspot MAC cookies so expired/revoked devices do not re-auth via stale cookies.
+          if (username || macAddress) {
+            try {
+              const cookieRows = (await conn.write('/ip/hotspot/cookie/print')) || [];
+              for (const c of cookieRows) {
+                if (!c?.['.id']) continue;
+                const matchesUser = Boolean(username && c.user === username);
+                const matchesMac = Boolean(
+                  macAddress &&
+                    c['mac-address'] &&
+                    normalizeMacAddress(c['mac-address']) === normalizeMacAddress(macAddress),
+                );
+                if (!matchesUser && !matchesMac) continue;
+                await conn.write('/ip/hotspot/cookie/remove', [`=.id=${c['.id']}`]).catch(() => {});
+              }
+            } catch {
+              // Ignore if RouterOS API user lacks cookie read/write or cookie table is empty.
+            }
+          }
+
           log.info(
             {
               username,

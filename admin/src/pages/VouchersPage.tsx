@@ -10,20 +10,23 @@ import {
   Printer,
   RefreshCw,
   Search,
+  ShieldAlert,
   Ticket,
   X,
 } from 'lucide-react';
 import { PaginationBar } from '../components/PaginationBar';
 import { useToast } from '../components/ToastProvider';
 import { ApiError, apiRequest } from '../lib/api';
+import { useAdminLive } from '../lib/live';
 import type {
   AdminPackagePricing,
   AdminVoucherRow,
   ApiEnvelope,
   VoucherBatchCreated,
+  VoucherStatus,
 } from '../types/api';
 
-function formatDateTime(iso: string | null) {
+function formatDateTime(iso: string | null | undefined) {
   if (!iso) return '—';
   return new Date(iso).toLocaleString([], {
     month: 'short',
@@ -31,6 +34,12 @@ function formatDateTime(iso: string | null) {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function statusPillClass(status: VoucherStatus) {
+  if (status === 'ACTIVE' || status === 'UNUSED') return 'pill-active';
+  if (status === 'REDEEMED' || status === 'EXPIRED' || status === 'REPLACED') return 'pill-expired';
+  return 'pill-failed';
 }
 
 function downloadCodesCsv(batch: VoucherBatchCreated) {
@@ -50,10 +59,12 @@ function downloadCodesCsv(batch: VoucherBatchCreated) {
 }
 
 export function VouchersPage() {
+  const { pollIntervalMs } = useAdminLive();
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
   const [search, setSearch] = useState('');
+  const [source, setSource] = useState('');
   const [status, setStatus] = useState('');
   const [packageId, setPackageId] = useState('');
   const [page, setPage] = useState(1);
@@ -63,6 +74,9 @@ export function VouchersPage() {
   const [genQty, setGenQty] = useState(10);
   const [genExpiry, setGenExpiry] = useState('');
   const [createdBatch, setCreatedBatch] = useState<VoucherBatchCreated | null>(null);
+
+  const [revokeTarget, setRevokeTarget] = useState<AdminVoucherRow | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
 
   const packagesQuery = useQuery({
     queryKey: ['admin', 'packages'],
@@ -74,14 +88,16 @@ export function VouchersPage() {
   });
 
   const params = new URLSearchParams({ page: String(page), limit: '20' });
+  if (source) params.set('source', source);
   if (status) params.set('status', status);
   if (packageId) params.set('packageId', packageId);
   if (search.trim()) params.set('search', search.trim());
 
   const vouchersQuery = useQuery({
-    queryKey: ['admin', 'vouchers', status, packageId, search.trim(), page],
+    queryKey: ['admin', 'vouchers', source, status, packageId, search.trim(), page],
     queryFn: () =>
       apiRequest<ApiEnvelope<AdminVoucherRow[]>>(`/api/admin/vouchers?${params.toString()}`),
+    refetchInterval: pollIntervalMs,
   });
 
   const generateMutation = useMutation({
@@ -101,10 +117,11 @@ export function VouchersPage() {
       setCreatedBatch(batch);
       notify({
         title: `Generated ${batch.quantity} voucher(s)`,
-        description: 'Copy or download the plain codes now — only SHA-256 hashes are stored.',
+        description: 'Copy or download the plain codes now — only peppered HMAC-SHA256 hashes are stored.',
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'vouchers'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
     },
     onError: (err) => {
       notify({
@@ -115,16 +132,36 @@ export function VouchersPage() {
     },
   });
 
-  const cancelMutation = useMutation({
-    mutationFn: (id: string) => apiRequest(`/api/admin/vouchers/${id}/cancel`, { method: 'POST' }),
-    onSuccess: () => {
-      notify({ title: 'Voucher cancelled', variant: 'info' });
+  const revokeMutation = useMutation({
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const res = await apiRequest<ApiEnvelope<{ maskedCode: string; sessionRevoked: boolean }>>(
+        `/api/admin/vouchers/${id}/revoke`,
+        {
+          method: 'POST',
+          body: { reason },
+        },
+      );
+      return res.data;
+    },
+    onSuccess: (res) => {
+      setRevokeTarget(null);
+      setRevokeReason('');
+      notify({
+        title: `Voucher ${res.maskedCode} revoked`,
+        description: res.sessionRevoked
+          ? 'The bound active WiFi session was also disconnected and audit-logged.'
+          : 'Revocation recorded in the audit log.',
+        variant: 'info',
+      });
       void queryClient.invalidateQueries({ queryKey: ['admin', 'vouchers'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'sessions'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'online'] });
     },
     onError: (err) => {
       notify({
-        title: 'Cancel failed',
-        description: err instanceof ApiError ? err.message : 'Unable to cancel voucher.',
+        title: 'Revoke failed',
+        description: err instanceof ApiError ? err.message : 'Unable to revoke voucher.',
         variant: 'error',
       });
     },
@@ -150,7 +187,8 @@ export function VouchersPage() {
         <div>
           <h1>Vouchers</h1>
           <p className="muted">
-            Generate prepaid voucher batches (SHA-256 hashed at rest; plain codes shown once) and cancel unused codes
+            Post-payment reconnect codes and admin prepaid batches. Only masked codes (••••-••••-XXXX) are
+            shown; plain payment codes can never be viewed after issuance.
           </p>
         </div>
         <div className="page-actions">
@@ -185,7 +223,7 @@ export function VouchersPage() {
             <Search size={16} aria-hidden="true" />
             <input
               type="search"
-              placeholder="Search prefix, batch ID, or MAC..."
+              placeholder="Search last 4 chars, MAC, phone, receipt, or batch..."
               aria-label="Search vouchers"
               value={search}
               onChange={(e) => {
@@ -194,6 +232,19 @@ export function VouchersPage() {
               }}
             />
           </div>
+          <select
+            aria-label="Filter by voucher source"
+            className="inline-select"
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="">All Sources</option>
+            <option value="PAYMENT">Payment Codes</option>
+            <option value="ADMIN_BATCH">Admin Batches</option>
+          </select>
           <select
             aria-label="Filter by voucher status"
             className="inline-select"
@@ -204,8 +255,12 @@ export function VouchersPage() {
             }}
           >
             <option value="">All Statuses</option>
+            <option value="ACTIVE">ACTIVE</option>
             <option value="UNUSED">UNUSED</option>
             <option value="REDEEMED">REDEEMED</option>
+            <option value="EXPIRED">EXPIRED</option>
+            <option value="REVOKED">REVOKED</option>
+            <option value="REPLACED">REPLACED</option>
             <option value="CANCELLED">CANCELLED</option>
           </select>
           <select
@@ -242,8 +297,10 @@ export function VouchersPage() {
             <div className="empty-icon-wrap">
               <Ticket size={22} aria-hidden="true" />
             </div>
-            <h4>No vouchers found</h4>
-            <p className="muted">Generate a batch to print or distribute prepaid WiFi codes.</p>
+            <h4>No vouchers match</h4>
+            <p className="muted">
+              Payment codes appear automatically after M-Pesa payments, or generate a prepaid batch above.
+            </p>
           </div>
         ) : (
           <>
@@ -251,53 +308,76 @@ export function VouchersPage() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Prefix (Hashed)</th>
-                    <th>Batch ID</th>
+                    <th>Code (Masked)</th>
+                    <th>Source / Ref</th>
                     <th>Package</th>
                     <th>Status</th>
+                    <th>Bound Device</th>
+                    <th>Issued</th>
+                    <th>Redeemed</th>
                     <th>Expires</th>
-                    <th>Redeemed By</th>
                     <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((v) => (
-                    <tr key={v.id}>
-                      <td className="mono"><strong>{v.codePrefix}-****</strong></td>
-                      <td className="mono">{v.batchId || '—'}</td>
-                      <td>{v.package?.name || '—'}</td>
-                      <td>
-                        <span
-                          className={`pill ${
-                            v.status === 'UNUSED'
-                              ? 'pill-active'
-                              : v.status === 'REDEEMED'
-                                ? 'pill-expired'
-                                : 'pill-failed'
-                          }`}
-                        >
-                          {v.status}
-                        </span>
-                      </td>
-                      <td>{v.expiresAt ? formatDateTime(v.expiresAt) : 'Never'}</td>
-                      <td className="mono">
-                        {v.redeemedByMac ? `${v.redeemedByMac} (${formatDateTime(v.redeemedAt)})` : '—'}
-                      </td>
-                      <td>
-                        {v.status === 'UNUSED' && (
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            disabled={cancelMutation.isPending}
-                            onClick={() => cancelMutation.mutate(v.id)}
-                          >
-                            <Ban size={14} aria-hidden="true" />
-                            <span>Cancel</span>
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {items.map((v) => {
+                    const canRevoke = v.status === 'ACTIVE' || v.status === 'UNUSED';
+                    const deviceMac = v.boundMacAddress || v.redeemedByMac;
+                    return (
+                      <tr key={v.id}>
+                        <td className="mono">
+                          <strong>{v.maskedCode || v.codePrefix}</strong>
+                        </td>
+                        <td>
+                          <div>
+                            <span
+                              className={`pill ${
+                                v.source === 'PAYMENT' ? 'pill-active' : 'pill-pending'
+                              }`}
+                            >
+                              {v.source === 'PAYMENT' ? 'Payment' : 'Admin Batch'}
+                            </span>
+                          </div>
+                          <div className="muted mono">
+                            {v.source === 'PAYMENT'
+                              ? v.transaction?.mpesaReceiptNumber || 'M-Pesa'
+                              : v.batchId || '—'}
+                          </div>
+                        </td>
+                        <td>{v.package?.name || '—'}</td>
+                        <td>
+                          <span className={`pill ${statusPillClass(v.status)}`}>{v.status}</span>
+                          {v.revokedReason && (
+                            <div className="muted diff-cell">{v.revokedReason}</div>
+                          )}
+                        </td>
+                        <td className="mono">
+                          {deviceMac ? <div>{deviceMac}</div> : <div>—</div>}
+                          {v.boundPhone && <div className="muted">{v.boundPhone}</div>}
+                        </td>
+                        <td>{formatDateTime(v.issuedAt || v.createdAt)}</td>
+                        <td>{formatDateTime(v.redeemedAt)}</td>
+                        <td>{v.expiresAt ? formatDateTime(v.expiresAt) : 'Never'}</td>
+                        <td>
+                          {canRevoke ? (
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => {
+                                setRevokeTarget(v);
+                                setRevokeReason('');
+                              }}
+                            >
+                              <Ban size={14} aria-hidden="true" />
+                              <span>Revoke</span>
+                            </button>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -305,6 +385,80 @@ export function VouchersPage() {
           </>
         )}
       </section>
+
+      {/* Revoke Voucher Confirmation Modal (Reason Required & Audit Logged) */}
+      <Dialog.Root
+        open={Boolean(revokeTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRevokeTarget(null);
+            setRevokeReason('');
+          }
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="drawer-overlay" />
+          <Dialog.Content className="modal-card" aria-describedby={undefined}>
+            <div className="modal-header">
+              <Dialog.Title>Revoke Voucher {revokeTarget?.maskedCode}</Dialog.Title>
+              <Dialog.Close asChild>
+                <button type="button" className="icon-btn" aria-label="Close modal">
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </Dialog.Close>
+            </div>
+            {revokeTarget && (
+              <form
+                className="form-stack"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (revokeReason.trim().length < 3) return;
+                  revokeMutation.mutate({ id: revokeTarget.id, reason: revokeReason.trim() });
+                }}
+              >
+                <div className="alert alert-warning">
+                  <ShieldAlert size={16} aria-hidden="true" />{' '}
+                  {revokeTarget.source === 'PAYMENT' && revokeTarget.boundSessionId
+                    ? 'Revoking this active payment code immediately disables it and disconnects the bound device session on the router. This action is recorded in the audit log.'
+                    : 'Revoking this voucher permanently prevents redemption. This action is recorded in the audit log.'}
+                </div>
+                <div className="field">
+                  <label htmlFor="v-revoke-reason">Revocation Reason (Required)</label>
+                  <textarea
+                    id="v-revoke-reason"
+                    rows={3}
+                    required
+                    minLength={3}
+                    maxLength={300}
+                    placeholder="e.g. Refund issued, compromised code, policy violation..."
+                    value={revokeReason}
+                    onChange={(e) => setRevokeReason(e.target.value)}
+                  />
+                </div>
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setRevokeTarget(null);
+                      setRevokeReason('');
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-danger"
+                    disabled={revokeReason.trim().length < 3 || revokeMutation.isPending}
+                  >
+                    {revokeMutation.isPending ? 'Revoking...' : 'Confirm Revoke'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       {/* Generate Batch Modal */}
       <Dialog.Root open={genOpen} onOpenChange={setGenOpen}>
@@ -366,7 +520,7 @@ export function VouchersPage() {
               </div>
               <div className="alert alert-info">
                 Plain voucher codes are displayed <strong>once</strong> immediately after creation. Only
-                SHA-256 hashes are saved in PostgreSQL.
+                peppered HMAC-SHA256 hashes and the last 4 characters are saved in PostgreSQL.
               </div>
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setGenOpen(false)}>

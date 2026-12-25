@@ -12,6 +12,8 @@ import {
   Radio,
   RefreshCw,
   Router as RouterIcon,
+  ShieldAlert,
+  Ticket,
   Users,
   WifiOff,
 } from 'lucide-react';
@@ -145,11 +147,28 @@ export function OverviewPage() {
   }
 
   const { kpis, charts, topPackages, topCustomers, onlineNowPreview, needsAttentionPreview } = data;
-  const isBrandNew = kpis.totalUsers === 0 && kpis.successfulPayments.current === 0 && kpis.onlineNow === 0;
+  const voucherKpis = kpis.vouchers ?? {
+    issuedToday: 0,
+    paymentIssuedToday: 0,
+    batchIssuedToday: 0,
+    activeCodes: 0,
+    unusedBatchCodes: 0,
+    expiredToday: 0,
+    failedRedemptionsToday: 0,
+    failedRedemptions24h: 0,
+    lockoutsToday: 0,
+    lockouts24h: 0,
+  };
+  const isBrandNew =
+    kpis.totalUsers === 0 &&
+    kpis.successfulPayments.current === 0 &&
+    kpis.onlineNow === 0 &&
+    voucherKpis.issuedToday === 0;
   const totalAttentionAlerts =
     needsAttentionPreview.paidNotConnectedCount +
     needsAttentionPreview.offlineRoutersCount +
-    needsAttentionPreview.stuckPendingCount;
+    needsAttentionPreview.stuckPendingCount +
+    (needsAttentionPreview.voucherLockouts24h ?? 0);
 
   return (
     <div className="page-stack">
@@ -377,6 +396,59 @@ export function OverviewPage() {
               <>
                 {' · '}
                 <Link to="/tether">{kpis.flaggedForReview} flagged</Link>
+              </>
+            ) : null}
+          </small>
+        </article>
+      </section>
+
+      {/* Voucher Codes & Redemption Security KPIs */}
+      <section className="kpi-grid kpi-grid-4" aria-label="Voucher codes and security KPIs">
+        <article className="card kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">Codes Issued Today</span>
+            <Ticket size={16} className="kpi-icon green" aria-hidden="true" />
+          </div>
+          <strong className="kpi-value">{voucherKpis.issuedToday.toLocaleString()}</strong>
+          <small className="muted">
+            {voucherKpis.paymentIssuedToday} payment · {voucherKpis.batchIssuedToday} batch ·{' '}
+            <Link to="/vouchers">View</Link>
+          </small>
+        </article>
+
+        <article className="card kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">Active Codes</span>
+            <CheckCircle2 size={16} className="kpi-icon blue" aria-hidden="true" />
+          </div>
+          <strong className="kpi-value accent-green">{voucherKpis.activeCodes.toLocaleString()}</strong>
+          <small className="muted">{voucherKpis.unusedBatchCodes} unused batch codes</small>
+        </article>
+
+        <article className="card kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">Codes Expired Today</span>
+            <Clock size={16} className="kpi-icon amber" aria-hidden="true" />
+          </div>
+          <strong className="kpi-value">{voucherKpis.expiredToday.toLocaleString()}</strong>
+          <small className="muted">Ended automatically on expiry</small>
+        </article>
+
+        <article className={`card kpi-card${voucherKpis.lockouts24h > 0 ? ' card-alert-border' : ''}`}>
+          <div className="kpi-head">
+            <span className="kpi-label">Failed Redemptions &amp; Lockouts</span>
+            <ShieldAlert size={16} className="kpi-icon red" aria-hidden="true" />
+          </div>
+          <strong className={`kpi-value${voucherKpis.lockouts24h > 0 ? ' accent-red' : ''}`}>
+            {voucherKpis.failedRedemptionsToday.toLocaleString()}{' '}
+            <span className="kpi-slash">/ {voucherKpis.lockoutsToday} locked</span>
+          </strong>
+          <small className="muted">
+            24h: {voucherKpis.failedRedemptions24h} failed · {voucherKpis.lockouts24h} lockouts
+            {voucherKpis.lockouts24h > 0 ? (
+              <>
+                {' · '}
+                <Link to="/needs-attention">Inspect</Link>
               </>
             ) : null}
           </small>

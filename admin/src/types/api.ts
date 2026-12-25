@@ -154,6 +154,18 @@ export interface DashboardOverview {
     };
     arpuKes: ChangeMetric;
     avgSessionMinutes: ChangeMetric;
+    vouchers?: {
+      issuedToday: number;
+      paymentIssuedToday: number;
+      batchIssuedToday: number;
+      activeCodes: number;
+      unusedBatchCodes: number;
+      expiredToday: number;
+      failedRedemptionsToday: number;
+      failedRedemptions24h: number;
+      lockoutsToday: number;
+      lockouts24h: number;
+    };
   };
   charts: {
     revenueSeries: {
@@ -189,6 +201,7 @@ export interface DashboardOverview {
     offlineRoutersCount: number;
     stuckPendingCount: number;
     flaggedForReviewCount?: number;
+    voucherLockouts24h?: number;
     items: PaidNotConnectedItem[];
   };
   routers: Array<{ id: string; name: string; status: string; driver: string }>;
@@ -261,9 +274,23 @@ export interface NeedsAttentionData {
     offlineRouters: number;
     stuckPending: number;
     flaggedForReview?: number;
+    voucherLockouts24h?: number;
   };
   paidNotConnected: PaidNotConnectedItem[];
   failedProvisioning: PaidNotConnectedItem[];
+  voucherLockoutBursts?: Array<{
+    id: string;
+    eventType: string;
+    scope: string | null;
+    ipAddress: string | null;
+    macAddress: string | null;
+    phone: string | null;
+    failureCount: number;
+    lockoutSeconds: number;
+    lockoutLevel: number;
+    reason: string | null;
+    createdAt: string;
+  }>;
   offlineRouters: Array<{
     id: string;
     name: string;
@@ -388,14 +415,34 @@ export interface AdminRouterRow {
   updatedAt: string;
 }
 
+export type VoucherSource = 'ADMIN_BATCH' | 'PAYMENT';
+export type VoucherStatus =
+  | 'UNUSED'
+  | 'ACTIVE'
+  | 'REDEEMED'
+  | 'EXPIRED'
+  | 'REVOKED'
+  | 'REPLACED'
+  | 'CANCELLED';
+
 export interface AdminVoucherRow {
   id: string;
+  source: VoucherSource;
   batchId: string | null;
   codePrefix: string;
-  status: 'UNUSED' | 'REDEEMED' | 'CANCELLED';
+  codeLast4?: string;
+  maskedCode: string;
+  status: VoucherStatus;
+  issuedAt: string;
   expiresAt: string | null;
   redeemedAt: string | null;
   redeemedByMac: string | null;
+  boundSessionId?: string | null;
+  boundMacAddress?: string | null;
+  boundPhone?: string | null;
+  transactionId?: string | null;
+  revokedAt?: string | null;
+  revokedReason?: string | null;
   createdById: string | null;
   createdAt: string;
   package: {
@@ -404,7 +451,19 @@ export interface AdminVoucherRow {
     name: string;
     priceKes: number;
     durationMinutes: number;
-  };
+  } | null;
+  transaction?: {
+    id: string;
+    mpesaReceiptNumber: string | null;
+    amountKes: number;
+    phone: string;
+  } | null;
+  boundSession?: {
+    id: string;
+    status: string;
+    macAddress: string;
+    expiresAt: string | null;
+  } | null;
 }
 
 export interface VoucherBatchCreated {

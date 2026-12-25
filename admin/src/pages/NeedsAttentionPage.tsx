@@ -7,6 +7,7 @@ import {
   PlugZap,
   RefreshCw,
   Router as RouterIcon,
+  ShieldAlert,
 } from 'lucide-react';
 import { useToast } from '../components/ToastProvider';
 import { ApiError, apiRequest } from '../lib/api';
@@ -125,7 +126,13 @@ export function NeedsAttentionPage() {
     );
   }
 
-  const { summary, paidNotConnected, offlineRouters, stuckPending } = attentionQuery.data;
+  const {
+    summary,
+    paidNotConnected,
+    offlineRouters,
+    stuckPending,
+    voucherLockoutBursts = [],
+  } = attentionQuery.data;
 
   return (
     <div className="page-stack">
@@ -350,6 +357,48 @@ export function NeedsAttentionPage() {
           )}
         </section>
       </div>
+
+      {/* Voucher Lockout Bursts (Brute-Force Alerts — zero codes logged) */}
+      {voucherLockoutBursts.length > 0 && (
+        <section className="card section-card">
+          <div className="card-header">
+            <div className="title-with-icon">
+              <ShieldAlert size={17} className="accent-red" aria-hidden="true" />
+              <h2>Voucher Lockout Bursts (Last 24h: {voucherLockoutBursts.length})</h2>
+            </div>
+            <p className="muted">
+              Repeated failed voucher redemptions automatically locked in Redis (codes are never recorded).
+            </p>
+          </div>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Scope</th>
+                  <th>IP / MAC</th>
+                  <th>Failures</th>
+                  <th>Lockout</th>
+                </tr>
+              </thead>
+              <tbody>
+                {voucherLockoutBursts.map((ev) => (
+                  <tr key={ev.id} className="row-urgent">
+                    <td>{new Date(ev.createdAt).toLocaleString()}</td>
+                    <td><span className="pill pill-failed">{ev.scope || 'ip'}</span></td>
+                    <td className="mono">
+                      <div>{ev.ipAddress || '—'}</div>
+                      {ev.macAddress && <div className="muted">{ev.macAddress}</div>}
+                    </td>
+                    <td>{ev.failureCount}</td>
+                    <td>{Math.round(ev.lockoutSeconds / 60)} min (L{ev.lockoutLevel})</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

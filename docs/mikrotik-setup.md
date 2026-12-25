@@ -51,7 +51,12 @@ Enable MAC authentication alongside `http-chap`, `http-pap`, and `mac-cookie` on
   use-radius=no
 ```
 
-> **Note:** When the backend creates `/ip/hotspot/user` entries, it binds `mac-address=<DEVICE_MAC>` and `shared-users=1` (respecting `Package.maxDevices`), and attempts an immediate `/ip/hotspot/active/login`. If the phone later reconnects to WiFi or resumes from a tether cool-down, the captive portal (`GET /api/portal/status`) and `mac-cookie` / hotspot login form reconnect it automatically without asking the customer to pay again.
+> **How Zero-Portal-Visit Automatic MAC Reconnection Works (Driver Verified):**
+> 1. On payment (or voucher redemption), `mikrotik.router.js` (`grantAccess`) creates a `/ip/hotspot/user` entry (`wf_*` or `wv_*`) bound strictly to `mac-address=<DEVICE_MAC>` with `shared-users=<maxDevices>` (default `1`), `limit-uptime=<duration + grace>`, optional `limit-bytes-total`, and `disabled=no`, then immediately invokes `/ip/hotspot/active/login` using the client's IP.
+> 2. Because every hotspot user profile below sets `add-mac-cookie=yes` (matching the package duration) and the hotspot server profile enables `login-by=mac,http-chap,http-pap,mac-cookie`, RouterOS issues a MAC cookie immediately upon login. Whenever that phone leaves Wi-Fi, wakes from sleep, or returns after a tether cool-down (`resumeUser` sets `disabled=no` + calls `/ip/hotspot/active/login`), RouterOS authenticates the device automatically by MAC with **no captive portal visit required**.
+> 3. Keeping unique `wf_*`/`wv_*` usernames (rather than reusing the raw MAC as `name`) prevents RouterOS unique-name collisions across renewals while still binding access strictly to `mac-address=<DEVICE_MAC>`.
+> 4. On session expiry or admin revocation (`revokeAccess`), the driver removes `/ip/hotspot/active`, removes `/ip/hotspot/user`, flushes established `/ip/firewall/connection` entries for the device IP (stopping running video/VoIP streams immediately), and deletes matching `/ip/hotspot/cookie` entries so expired devices return straight to the captive portal's **"Your time has ended"** buy-again screen.
+> 5. Note on API permissions for connection drop: the `billing-api-group` policy (`read,write,api,test`) includes firewall connection-table cleanup (`/ip/firewall/connection/print` & `/remove`) and hotspot cookie cleanup (`/ip/hotspot/cookie/print` & `/remove`). Verify with `/ip/firewall/connection/print count-only` logged in as `billing-api`.
 
 Upload the custom redirect pages from [`mikrotik/hotspot-html/`](../mikrotik/hotspot-html/) (`login.html` and `alogin.html`) into your router's `hotspot/` directory (or `flash/hotspot/` on routers with flash storage), replacing the portal URL placeholder with your billing server URL so MikroTik passes `?mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only)&link-orig=$(link-orig)` to `/portal`.
 
@@ -302,3 +307,62 @@ Use this step-by-step lab procedure to verify the real MikroTik driver, API-SSL,
 5. **Test Strike Threshold Flagging (No Auto-Revoke):**
    - Repeat tethering until `tetherStrikes` reaches `TETHER_STRIKES_BEFORE_REVIEW` (default `5`; set `TETHER_STRIKES_BEFORE_REVIEW=2` temporarily in lab if desired).
    - Confirm the session appears under `/admin/tether` -> **Flagged for Review** while remaining `ACTIVE` (not revoked), and test **Clear Flag**, **Resume**, and **Revoke** from the Admin UI, verifying each action is recorded in `/admin/audit`.
+
+---
+
+## 8. Post-Payment Voucher, Zero-Portal Reconnect & Expiry Disconnect Lab Procedure
+
+Run this complete end-to-end manual test procedure on a real MikroTik RouterBoard or MikroTik CHR VM to verify every post-payment voucher, automatic reconnection, expiry disconnect, and admin control before going live.
+
+### Pre-Flight Setup
+1. Confirm `ROUTER_DRIVER=mikrotik`, `VOUCHER_PEPPER` (64 hex chars), `EXPIRY_GRACE_SECONDS=0`, and your Daraja sandbox + ngrok `MPESA_CALLBACK_BASE_URL` are configured in `.env`.
+2. In `/admin/notifications`, optionally switch **Session Ended SMS (Buy-Again Link)** ON and pick **English (EN)** or **Kiswahili (SW)** so you can verify expiry SMS delivery in the Delivery Log.
+3. For rapid expiry testing, create a temporary 2-minute package (e.g. `LAB2M`, `2` minutes, `KES 5`, `dataLimitMb: null`, profile `pkg-1hr-5m`) in `/admin/packages`.
+
+### Step-by-Step Verification
+
+1. **Payment → Reconnect Code Issuance & One-Time Server Security:**
+   - Join the MikroTik hotspot Wi-Fi on Phone A (set Wi-Fi privacy to **Use phone MAC** for the auto-connect test).
+   - Select the 2-minute package on `/portal`, enter a phone number, tap **Pay with M-Pesa**, and approve the Daraja sandbox STK prompt.
+   - Verify on Phone A's **"You are connected"** screen:
+     - A 12-character code (`XXXX-XXXX-XXXX`, unambiguous alphabet without `0,O,1,I,L,U`) appears with a **Copy** button and `"Keep this code to reconnect"`.
+     - Reload `/portal` in the same browser -> the exact same code still displays (from `localStorage`).
+     - Open a private/incognito tab on Phone A -> `/portal` shows **ONLY** the masked code (`••••-••••-XXXX`) with a `"Lost your code? Get a replacement"` link (proving the server never re-issues plaintext codes).
+   - Verify on RouterOS:
+     ```routeros
+     /ip/hotspot/user/print where mac-address="<PHONE_A_MAC>"
+     /ip/hotspot/active/print where mac-address="<PHONE_A_MAC>"
+     /ip/hotspot/cookie/print where mac-address="<PHONE_A_MAC>"
+     ```
+     Confirm `disabled=no`, `mac-address` matches Phone A, `limit-uptime=2m`, active session is present, and a MAC cookie exists.
+
+2. **Automatic Zero-Portal-Visit Reconnection:**
+   - Toggle Phone A's Wi-Fi OFF for 10 seconds, then turn Wi-Fi back ON (also test locking the screen for 1 minute and waking it).
+   - Open any website directly (do **not** visit `/portal`) and verify internet works immediately with no captive-portal pop-up, and `/ip/hotspot/active/print` shows Phone A active again.
+
+3. **Wrong-Device Refusal & `"Lost your code?"` Replacement:**
+   - On Phone B (a different MAC), open `/portal`, tap **Enter voucher code**, and submit Phone A's code.
+   - Verify Phone B is refused (`409 SESSION_BOUND_TO_OTHER_DEVICE`) and guided directly into the **SMS OTP Switch Device** flow.
+   - On Phone A, tap **Lost your code?**, verify with the 6-digit SMS OTP, confirm a new replacement code is displayed once, and confirm trying the old code returns `"Invalid or expired code"`.
+
+4. **Automatic Disconnect on Expiry (Running Streams Dropped) & Buy-Again Screen:**
+   - On Phone A, start a continuous ping or YouTube/audio stream while waiting for the 2-minute package to expire.
+   - At expiry (within `RECONCILE_INTERVAL_MS` / `ROUTER_SYNC_INTERVAL_MS`, or immediately when RouterOS `limit-uptime` triggers):
+     - Confirm the running ping/stream stops immediately.
+     - Verify on RouterOS that ALL three tables are clean for Phone A:
+       ```routeros
+       /ip/hotspot/active/print where mac-address="<PHONE_A_MAC>"
+       /ip/hotspot/user/print where mac-address="<PHONE_A_MAC>"
+       /ip/hotspot/cookie/print where mac-address="<PHONE_A_MAC>"
+       /ip/firewall/connection/print where src-address~"<PHONE_A_IP>"
+       ```
+     - Re-open `/portal` on Phone A (or watch an already-open `/portal` tab transition live via Socket.IO): confirm **"Your time has ended"** appears with the package list, Phone A's phone number **pre-filled**, and a **"Buy another package"** button.
+     - Tap **Enter voucher code** and enter Phone A's expired code -> confirm exact message **`"This code has expired. Buy a new package."`** appears.
+     - Check `/admin/notifications` Delivery Log -> confirm the `SESSION_EXPIRED` SMS (`"Your WiFi time has ended. Buy a new package: <portal link>"`) was recorded once.
+
+5. **Admin Vouchers Page, Masked Display, Revoke & Overview KPIs:**
+   - Open `http://localhost:3000/admin/overview` -> verify **Codes Issued Today**, **Active Codes**, **Codes Expired Today**, and **Failed Redemptions & Lockouts** show accurate live counts.
+   - Open `http://localhost:3000/admin/vouchers` -> filter by **Source** (`Payment Codes` vs `Admin Batches`) and **Status**; confirm **ONLY masked codes (`••••-••••-XXXX`)** appear alongside bound MAC, phone, M-Pesa receipt, and issue/redeem/expiry timestamps.
+   - Buy one more session on Phone A, then click **Revoke** on its `ACTIVE` Payment voucher in `/admin/vouchers`, enter a revocation reason, and confirm:
+     - Voucher becomes `REVOKED`, Phone A's router user/active entry/connections drop immediately, and `/admin/audit` records `VOUCHER_REVOKED` with the reason and masked code only (never plaintext).
+   - Remove the temporary 2-minute lab package (deactivate it in `/admin/packages`) before production cutover.

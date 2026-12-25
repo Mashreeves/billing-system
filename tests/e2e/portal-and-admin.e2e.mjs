@@ -610,8 +610,20 @@ async function runE2E() {
     await adminPage.fill('#login-password', e2ePassword);
     await adminPage.click('button[type="submit"]');
 
-    // Overview loads with live data
+    // Overview loads with live data including Stage D voucher & lockout KPIs
     await adminPage.waitForSelector('h1:has-text("Overview")', { timeout: 10000 });
+    await adminPage.waitForSelector('text=Codes Issued Today', { timeout: 10000 });
+    const overviewText = await adminPage.locator('main').innerText();
+    assert.match(overviewText, /Codes Issued Today/i);
+    assert.match(overviewText, /Active Codes/i);
+    assert.match(overviewText, /Failed Redemptions & Lockouts/i);
+
+    // Vouchers page lists PAYMENT voucher masked ONLY (never plain code)
+    await adminPage.click('a[href="/admin/vouchers"]');
+    await adminPage.waitForSelector('h1:has-text("Vouchers")');
+    await adminPage.waitForSelector(`text=••••-••••-${issuedCode.slice(-4)}`, { timeout: 10000 });
+    const vouchersText = await adminPage.locator('main').innerText();
+    assert.ok(!vouchersText.includes(issuedCode), 'Admin Vouchers page must NEVER display plain PAYMENT code');
 
     // Transactions page shows the portal payment & receipt
     await adminPage.click('a[href="/admin/transactions"]');
