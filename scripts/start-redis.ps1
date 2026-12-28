@@ -3,6 +3,27 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $envPath = Join-Path $projectRoot '.env'
 $pidFile = Join-Path $projectRoot '.dev-pids.json'
 
+function Test-TcpPort {
+  param(
+    [string]$TargetHost,
+    [int]$Port,
+    [int]$TimeoutMs = 500
+  )
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
+    if ($iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) {
+      $client.EndConnect($iar)
+      return $true
+    }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    $client.Dispose()
+  }
+}
+
 function Get-RedisTarget {
   $json = node -e "import('dotenv/config').then(() => { const u = new URL(process.env.REDIS_URL || 'redis://localhost:6379'); console.log(JSON.stringify({ host: u.hostname, port: Number(u.port || 6379) })); })"
   return $json | ConvertFrom-Json
@@ -21,8 +42,7 @@ $isLocal = $redisHost -in @('localhost', '127.0.0.1', '::1')
 
 if (-not $isLocal) {
   Write-Host "Using hosted Redis configured in .env ($redisHost`:$redisPort). Verifying connectivity..."
-  $probe = Test-NetConnection -ComputerName $redisHost -Port $redisPort -WarningAction SilentlyContinue
-  if (-not $probe.TcpTestSucceeded) {
+  if (-not (Test-TcpPort -TargetHost $redisHost -Port $redisPort -TimeoutMs 3000)) {
     Write-Error "Cannot reach hosted Redis at $redisHost`:$redisPort. Check REDIS_URL in .env and internet connectivity."
     exit 1
   }
@@ -30,9 +50,8 @@ if (-not $isLocal) {
   exit 0
 }
 
-# Local Redis: verify via TCP probe first (catches both Windows and WSL-mirrored listeners)
-$probe = Test-NetConnection -ComputerName '127.0.0.1' -Port $redisPort -WarningAction SilentlyContinue
-if ($probe.TcpTestSucceeded) {
+# Local Redis: fast TCP probe first (catches both Windows and WSL-mirrored listeners)
+if (Test-TcpPort -TargetHost '127.0.0.1' -Port $redisPort -TimeoutMs 500) {
   Write-Host "Local Redis is already reachable on 127.0.0.1:$redisPort."
   exit 0
 }
