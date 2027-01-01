@@ -411,14 +411,18 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(canRes.status).toBe(400);
     expect((await canRes.json()).error.message).toBe('Invalid or expired code');
 
-    // Valid redemption succeeds and activates session on mock router
+    // Valid redemption succeeds, sets HTTP-only wifi_portal_access cookie, and activates session on mock router
     const okRes = await fetch(`${baseUrl}/api/vouchers/redeem`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code: 'wifi 9988 abcd', mac: 'aa:bb:cc:dd:ee:23', ipAddress: '10.5.50.23' }),
     });
     const okBody = await okRes.json();
+    const portalCookie = (okRes.headers.getSetCookie?.() || [])
+      .map((line) => line.split(';')[0])
+      .find((part) => part.startsWith('wifi_portal_access='));
     expect(okRes.status).toBe(200);
+    expect(portalCookie).toBeTruthy();
     expect(okBody.data.status).toBe('ACTIVE');
     expect(okBody.data.expiresAt).toBeTruthy();
     expect(okBody.data.routerLogin.username).toMatch(/^wv_/);
@@ -433,8 +437,18 @@ describe('Stage 1: Production Captive Portal, Returning Session, Branding, i18n 
     expect(replayRes.status).toBe(400);
     expect((await replayRes.json()).error.message).toBe('Invalid or expired code');
 
-    // Returning-customer check returns active session + routerLogin without paying
-    const retRes = await fetch(`${baseUrl}/api/portal/session?mac=aa-bb-cc-dd-ee-23`);
+    // Unauthenticated MAC lookup returns ACTIVE status WITHOUT plaintext routerLogin credentials
+    const anonRetRes = await fetch(`${baseUrl}/api/portal/session?mac=aa-bb-cc-dd-ee-23`);
+    const anonRetBody = await anonRetRes.json();
+    expect(anonRetRes.status).toBe(200);
+    expect(anonRetBody.data.status).toBe('ACTIVE');
+    expect(anonRetBody.data.remainingSeconds).toBeGreaterThan(3500);
+    expect(anonRetBody.data.routerLogin).toBeUndefined();
+
+    // Authenticated returning-customer check with HTTP-only cookie returns routerLogin
+    const retRes = await fetch(`${baseUrl}/api/portal/session?mac=aa-bb-cc-dd-ee-23`, {
+      headers: { cookie: portalCookie },
+    });
     const retBody = await retRes.json();
     expect(retRes.status).toBe(200);
     expect(retBody.data.status).toBe('ACTIVE');

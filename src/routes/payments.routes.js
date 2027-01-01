@@ -14,9 +14,9 @@ import {
   transactionStatusParamsSchema,
 } from '../validators/payments.validator.js';
 
-export function createPaymentsRouter({ billingService, mpesaConfig } = {}) {
+export function createPaymentsRouter({ billingService, mpesaConfig, authConfig } = {}) {
   const router = Router();
-  const controller = createPaymentsController(billingService);
+  const controller = createPaymentsController(billingService, { authConfig });
   const callbackGuard = createMpesaCallbackGuard(mpesaConfig);
 
   // Dual rate limiting: per IP and per phone number independently.
@@ -37,7 +37,7 @@ export function createPaymentsRouter({ billingService, mpesaConfig } = {}) {
     controller.initiateHourlyStkPush,
   );
 
-  // Legacy callback alias (query token) kept for backwards compatibility.
+  // Legacy callback alias (header X-Mpesa-Callback-Secret only; query ?token= disabled).
   router.post(
     '/mpesa/callback',
     mpesaCallbackRateLimiter,

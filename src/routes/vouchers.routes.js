@@ -1,5 +1,7 @@
 import { Router } from 'express';
+import { config } from '../config/index.js';
 import { asyncHandler, BadRequestError } from '../lib/errors.js';
+import { setPortalAccessCookie } from '../lib/portalToken.js';
 import {
   deviceSwitchIpRateLimiter,
   deviceSwitchTargetRateLimiter,
@@ -26,6 +28,7 @@ function rejectCodeInQueryString(req, _res, next) {
 
 export function createVouchersRouter({
   voucherService = defaultVoucherService,
+  authConfig = config.auth,
   ipRateLimiter = voucherRedeemIpRateLimiter,
   macRateLimiter = voucherRedeemMacRateLimiter,
   lostCodeIpLimiter = deviceSwitchIpRateLimiter,
@@ -46,6 +49,15 @@ export function createVouchersRouter({
           ...req.body,
           requestIp: req.ip,
         });
+        const mac = result.macAddress || req.body.mac || req.body.macAddress;
+        if (mac && (result.sessionId || result.id || result.transactionId)) {
+          setPortalAccessCookie(req, res, {
+            macAddress: mac,
+            sessionId: result.sessionId || result.id || null,
+            transactionId: result.transactionId || null,
+            authConfig,
+          });
+        }
         const statusCode = result.status === 'PROVISIONING' ? 202 : 200;
         res.status(statusCode).json({ data: result });
       } catch (error) {
@@ -95,6 +107,14 @@ export function createVouchersRouter({
           ...req.body,
           requestIp: req.ip,
         });
+        const mac = req.body.mac || req.body.macAddress;
+        if (mac && result.sessionId) {
+          setPortalAccessCookie(req, res, {
+            macAddress: mac,
+            sessionId: result.sessionId,
+            authConfig,
+          });
+        }
         res.status(200).json({ data: result });
       } catch (error) {
         if (error?.statusCode === 429 && error?.details?.retryAfterSeconds) {

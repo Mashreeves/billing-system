@@ -42,9 +42,10 @@ export function createMpesaCallbackGuard(mpesaConfig = config.mpesa) {
       return next(new ServiceUnavailableError('M-Pesa callback endpoint is not configured'));
     }
 
+    // Never accept callback secrets via query strings (?token=), which leak into proxy/access logs.
+    // Accept only the constant-time path param (:secret) or explicit X-Mpesa-Callback-Secret header.
     const providedSecret =
       (typeof req.params?.secret === 'string' && req.params.secret) ||
-      (typeof req.query?.token === 'string' && req.query.token) ||
       (typeof req.headers['x-mpesa-callback-secret'] === 'string' &&
         req.headers['x-mpesa-callback-secret']) ||
       '';

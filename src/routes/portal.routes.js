@@ -7,6 +7,11 @@ import { z } from 'zod';
 import { config } from '../config/index.js';
 import { asyncHandler } from '../lib/errors.js';
 import { normalizeKenyanPhone, normalizeMacAddress } from '../lib/normalizers.js';
+import {
+  extractPortalAccessToken,
+  setPortalAccessCookie,
+  verifyPortalAccessToken,
+} from '../lib/portalToken.js';
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
 import {
@@ -156,6 +161,13 @@ function sanitizeHttpUrl(raw) {
   }
 }
 
+function sanitizeNasIdentifier(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return '';
+  return /^[A-Za-z0-9._-]+$/.test(trimmed) ? trimmed : '';
+}
+
 function hexToRgb(hex) {
   const clean = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(1) : '0f9d58';
   const r = Number.parseInt(clean.slice(0, 2), 16);
@@ -198,6 +210,7 @@ export function createPortalApiRouter({
   portalConfig = config.portal,
   mpesaConfig = config.mpesa,
   deviceSwitchConfig = config.deviceSwitch,
+  authConfig = config.auth,
   recoverIpLimiter = recoveryIpRateLimiter,
   recoverMacLimiter = recoveryMacRateLimiter,
 } = {}) {
@@ -234,9 +247,20 @@ export function createPortalApiRouter({
     publicRateLimiter,
     validate({ query: portalSessionQuerySchema }),
     asyncHandler(async (req, res) => {
+      const portalToken = extractPortalAccessToken(req);
       const status = await sessionService.getPortalDeviceStatus({
         macAddress: req.query.mac,
         ipAddress: req.query.ip || null,
+        authConfig,
+        verifyPortalAccess: ({ sessionId = null, transactionId = null } = {}) =>
+          Boolean(
+            verifyPortalAccessToken(portalToken, {
+              macAddress: req.query.mac,
+              sessionId,
+              transactionId,
+              secret: authConfig?.jwtSecret || null,
+            }),
+          ),
       });
       res.status(200).json({ data: status });
     }),
@@ -249,6 +273,14 @@ export function createPortalApiRouter({
     validate({ body: portalRecoverBodySchema }),
     asyncHandler(async (req, res) => {
       const result = await sessionService.recoverPaidAccess(req.body);
+      if (result.sessionId || result.id || result.transactionId) {
+        setPortalAccessCookie(req, res, {
+          macAddress: req.body.macAddress,
+          sessionId: result.sessionId || result.id || null,
+          transactionId: result.transactionId || null,
+          authConfig,
+        });
+      }
       const statusCode = result.outcome === 'PROVISIONING' ? 202 : 200;
       res.status(statusCode).json({ data: result });
     }),
@@ -288,13 +320,17 @@ export function createPortalApiRouter({
 
       const now = new Date();
       if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-        await prismaClient.session.update({
-          where: { id: session.id },
-          data: {
-            status: 'EXPIRED',
-            endedAt: session.expiresAt,
-          },
-        });
+        if (typeof sessionService.expireSession === 'function') {
+          await sessionService.expireSession(session, { reason: 'TIME_EXPIRED', now }).catch(() => {});
+        } else {
+          await prismaClient.session.update({
+            where: { id: session.id },
+            data: {
+              status: 'EXPIRED',
+              endedAt: session.expiresAt,
+            },
+          });
+        }
         return res.status(200).json({ data: null });
       }
 
@@ -304,6 +340,17 @@ export function createPortalApiRouter({
           : null;
 
       const settings = await pricingService.getSettings().catch(() => ({ showSpeedOnPortal: false }));
+      const portalToken = extractPortalAccessToken(req);
+      const canExposeRouterLogin =
+        session.status === 'ACTIVE' &&
+        Boolean(
+          verifyPortalAccessToken(portalToken, {
+            macAddress,
+            sessionId: session.id,
+            transactionId: session.transactionId,
+            secret: authConfig?.jwtSecret || null,
+          }),
+        );
 
       return res.status(200).json({
         data: {
@@ -314,12 +361,13 @@ export function createPortalApiRouter({
           startsAt: session.startsAt,
           expiresAt: session.expiresAt,
           remainingSeconds,
+          hasRouterLogin: Boolean(session.routerUsername && session.routerPassword),
           package: projectPublicPackage(session.package, {
             showSpeedOnPortal: Boolean(settings?.showSpeedOnPortal),
           }),
-          // Returned only for an active session bound to this device's MAC so the captive
-          // portal can auto-POST MikroTik link-login credentials without charging again.
-          ...(session.status === 'ACTIVE'
+          // Returned ONLY when the caller holds a valid signed HTTP-only wifi_portal_access
+          // cookie (or X-Portal-Token) issued on checkout, voucher redemption, or OTP recovery.
+          ...(canExposeRouterLogin
             ? {
                 routerLogin: {
                   username: session.routerUsername,
@@ -353,6 +401,17 @@ export function createPortalPageRouter({
       const normalizedMac = rawMac ? normalizeMacAddress(rawMac) : null;
       const rawIp = typeof req.query.ip === 'string' ? req.query.ip.trim() : '';
       const validIp = rawIp && net.isIP(rawIp) ? rawIp : '';
+      const rawNasId =
+        typeof req.query.nas_id === 'string'
+          ? req.query.nas_id
+          : typeof req.query.nasId === 'string'
+            ? req.query.nasId
+            : typeof req.query.router_id === 'string'
+              ? req.query.router_id
+              : typeof req.query.routerId === 'string'
+                ? req.query.routerId
+                : '';
+      const validNasId = sanitizeNasIdentifier(rawNasId);
 
       const linkLogin = sanitizeHttpUrl(
         typeof req.query['link-login-only'] === 'string'
@@ -377,6 +436,7 @@ export function createPortalPageRouter({
           mac: normalizedMac || '',
           macInvalid: Boolean(rawMac && !normalizedMac),
           ip: validIp,
+          nasId: validNasId,
           linkLogin,
           linkOrig,
           tx: validTx,

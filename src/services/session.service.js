@@ -8,6 +8,7 @@ import {
 } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { normalizeKenyanPhone } from '../lib/normalizers.js';
+import { signTransactionSocketToken } from '../lib/portalToken.js';
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
 import { invalidateDashboardCache } from '../lib/redis.js';
@@ -520,14 +521,22 @@ export function createSessionService({
 
   /**
    * R2 automatic portal detection on every portal open:
-   *   1. ACTIVE session for MAC -> return ACTIVE + routerLogin for automatic MikroTik login
+   *   1. ACTIVE session for MAC -> return ACTIVE (routerLogin included ONLY when caller
+   *      presents a valid signed portal access cookie/token proving checkout/recovery/OTP)
    *   2. PAID transaction with PROVISIONING or missing Session -> auto-retry provisioning & return PROVISIONING
    *   3. Recent PENDING transaction for MAC -> return PENDING so portal resumes STK waiting screen
    *   4. Otherwise -> return NONE so portal displays packages
    */
-  async function getPortalDeviceStatus({ macAddress, ipAddress = null }) {
+  async function getPortalDeviceStatus({
+    macAddress,
+    ipAddress = null,
+    verifyPortalAccess = null,
+    authConfig = config.auth,
+  }) {
     const now = new Date();
     const showSpeedOnPortal = await getShowSpeed();
+    const hasVerifiedAccess = (target) =>
+      typeof verifyPortalAccess === 'function' ? Boolean(verifyPortalAccess(target)) : false;
 
     const session = await prismaClient.session.findFirst({
       where: {
@@ -582,6 +591,10 @@ export function createSessionService({
             );
           }
         }
+        const canExposeRouterLogin = hasVerifiedAccess({
+          sessionId: session.id,
+          transactionId: session.transactionId,
+        });
         return {
           state: 'ACTIVE',
           session: {
@@ -589,10 +602,15 @@ export function createSessionService({
               showSpeedOnPortal,
             }),
             ...(maskedVoucherCode ? { maskedVoucherCode } : {}),
-            routerLogin: {
-              username: session.routerUsername,
-              password: session.routerPassword,
-            },
+            hasRouterLogin: Boolean(session.routerUsername && session.routerPassword),
+            ...(canExposeRouterLogin
+              ? {
+                  routerLogin: {
+                    username: session.routerUsername,
+                    password: session.routerPassword,
+                  },
+                }
+              : {}),
           },
           transaction: null,
         };
@@ -615,6 +633,16 @@ export function createSessionService({
           log.warn({ err: error, sessionId: session.id }, 'Failed to re-enqueue provisioning on portal open');
         }
 
+        const provSocketToken =
+          session.transactionId &&
+          hasVerifiedAccess({ sessionId: session.id, transactionId: session.transactionId })
+            ? signTransactionSocketToken({
+                transactionId: session.transactionId,
+                macAddress,
+                secret: authConfig?.jwtSecret || null,
+              })
+            : null;
+
         return {
           state: 'PROVISIONING',
           retryTriggered,
@@ -622,7 +650,11 @@ export function createSessionService({
             showSpeedOnPortal,
           }),
           transaction: session.transactionId
-            ? { transactionId: session.transactionId, status: 'PAID' }
+            ? {
+                transactionId: session.transactionId,
+                status: 'PAID',
+                ...(provSocketToken ? { socketToken: provSocketToken } : {}),
+              }
             : null,
         };
       }
@@ -673,6 +705,14 @@ export function createSessionService({
             );
           }
 
+          const paidSocketToken = hasVerifiedAccess({ transactionId: paidWithoutSession.id })
+            ? signTransactionSocketToken({
+                transactionId: paidWithoutSession.id,
+                macAddress,
+                secret: authConfig?.jwtSecret || null,
+              })
+            : null;
+
           return {
             state: 'PROVISIONING',
             retryTriggered,
@@ -684,6 +724,7 @@ export function createSessionService({
               mpesaReceiptNumber: paidWithoutSession.mpesaReceiptNumber,
               paidAt: paidWithoutSession.paidAt,
               createdAt: paidWithoutSession.createdAt,
+              ...(paidSocketToken ? { socketToken: paidSocketToken } : {}),
               package: projectPublicPackage(paidWithoutSession.package, { showSpeedOnPortal }),
             },
           };
@@ -717,6 +758,14 @@ export function createSessionService({
       });
 
       if (pendingTx) {
+        const pendingSocketToken = hasVerifiedAccess({ transactionId: pendingTx.id })
+          ? signTransactionSocketToken({
+              transactionId: pendingTx.id,
+              macAddress,
+              secret: authConfig?.jwtSecret || null,
+            })
+          : null;
+
         return {
           state: 'PENDING',
           session: null,
@@ -727,6 +776,7 @@ export function createSessionService({
             amountKes: pendingTx.amountKes,
             createdAt: pendingTx.createdAt,
             expiresAt: new Date(new Date(pendingTx.createdAt).getTime() + stkTimeoutMs),
+            ...(pendingSocketToken ? { socketToken: pendingSocketToken } : {}),
             package: projectPublicPackage(pendingTx.package, { showSpeedOnPortal }),
           },
         };

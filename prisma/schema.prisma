@@ -496,11 +496,14 @@ model AdminAuditLog {
 model Router {
   id            String    @id @default(uuid())
   name          String    @unique
+  nasIdentifier String?   @unique @map("nas_identifier") // Unique NAS slug passed via ?nas_id= from hotspot login.html (e.g. "site-westlands-01")
+  siteId        String?   @map("site_id") // Optional site/location grouping key for multi-site deployments
   driver        String    @default("mikrotik") // "mock" | "mikrotik"
   host          String
   port          Int       @default(8728)
   username      String?
-  password      String?   // Write-only via admin API; never returned in responses
+  password      String?   // AES-256-GCM encrypted; write-only via admin API, never returned in responses
+  radiusSecret  String?   @map("radius_secret") // AES-256-GCM encrypted RADIUS shared secret; write-only
   useTls        Boolean   @default(false) @map("use_tls")
   hotspotServer String    @default("all") @map("hotspot_server")
   location      String?
@@ -517,6 +520,7 @@ model Router {
   tetherEvents TetherEvent[]
 
   @@index([isActive])
+  @@index([siteId])
   @@map("routers")
 }
 

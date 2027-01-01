@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import routeros from 'node-routeros';
 import { config } from '../../config/index.js';
 import { ServiceUnavailableError } from '../../lib/errors.js';
@@ -103,12 +104,21 @@ export function formatRouterOsDuration(durationMinutes, extraSeconds = 0) {
 
 /**
  * Build RouterOSAPI client options, including API-SSL (port 8729) TLS settings.
+ * Supports custom CA bundles via tlsCa or tlsCaPath (MIKROTIK_TLS_CA_PATH) and
+ * defaults rejectUnauthorized to true in production.
  * Exported for unit tests and multi-router diagnostics.
  */
 export function buildMikrotikClientOptions(routerConfig = config.router) {
   const useTls = Boolean(routerConfig.tls);
   const port = Number(routerConfig.port) || (useTls ? 8729 : 8728);
   const timeout = Math.max(1, Number(routerConfig.timeoutSeconds) || 10);
+  const rejectUnauthorized =
+    routerConfig.tlsRejectUnauthorized !== undefined
+      ? Boolean(routerConfig.tlsRejectUnauthorized)
+      : Boolean(config.isProd || process.env.NODE_ENV === 'production');
+  const tlsCa =
+    routerConfig.tlsCa ||
+    (routerConfig.tlsCaPath ? fs.readFileSync(routerConfig.tlsCaPath, 'utf8') : '');
 
   return {
     host: routerConfig.host,
@@ -119,8 +129,8 @@ export function buildMikrotikClientOptions(routerConfig = config.router) {
     ...(useTls
       ? {
           tls: {
-            rejectUnauthorized: Boolean(routerConfig.tlsRejectUnauthorized),
-            ...(routerConfig.tlsCa ? { ca: routerConfig.tlsCa } : {}),
+            rejectUnauthorized,
+            ...(tlsCa ? { ca: tlsCa } : {}),
           },
         }
       : {}),

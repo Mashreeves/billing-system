@@ -170,6 +170,7 @@ export function createMpesaService({
 
   /**
    * Builds the Daraja CallBackURL pointing to POST /api/mpesa/callback/:secret.
+   * Never places MPESA_CALLBACK_SECRET in a query string (?token=).
    */
   function buildCallbackUrl() {
     if (mpesaConfig.callbackBaseUrl && mpesaConfig.callbackSecret) {
@@ -178,8 +179,9 @@ export function createMpesaService({
     }
 
     const url = new URL(mpesaConfig.callbackUrl);
-    if (mpesaConfig.callbackSecret && !url.searchParams.has('token')) {
-      url.searchParams.set('token', mpesaConfig.callbackSecret);
+    if (mpesaConfig.callbackSecret && !url.pathname.includes('/api/mpesa/callback/')) {
+      const base = url.origin;
+      return `${base}/api/mpesa/callback/${encodeURIComponent(mpesaConfig.callbackSecret)}`;
     }
     return url.toString();
   }

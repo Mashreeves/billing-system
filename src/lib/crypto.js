@@ -6,13 +6,16 @@ const IV_LENGTH_BYTES = 12;
 
 /**
  * Derive a deterministic 32-byte AES-256 key from ENCRYPTION_KEY (64-char hex or arbitrary string).
- * Falls back to JWT_SECRET in non-production environments if ENCRYPTION_KEY is not separately configured.
+ * In production, a dedicated ENCRYPTION_KEY is strictly required (never falls back to JWT_SECRET).
+ * In non-production environments (development/test), falls back to JWT_SECRET when ENCRYPTION_KEY is unset.
  */
 function deriveKeyBuffer(keyMaterial = config.security?.encryptionKey) {
-  const raw = (keyMaterial || config.auth?.jwtSecret || '').trim();
+  const isProd = process.env.NODE_ENV === 'production' || config.isProd;
+  const fallback = isProd ? '' : config.auth?.jwtSecret || '';
+  const raw = (keyMaterial || fallback).trim();
   if (!raw) {
     throw new Error(
-      'ENCRYPTION_KEY is not configured. Set a 64-char hex ENCRYPTION_KEY in .env to encrypt router credentials.',
+      'ENCRYPTION_KEY is not configured. Set a dedicated ENCRYPTION_KEY (min 32 chars / 64-char hex) in .env to encrypt router credentials.',
     );
   }
   if (/^[0-9a-fA-F]{64}$/.test(raw)) {

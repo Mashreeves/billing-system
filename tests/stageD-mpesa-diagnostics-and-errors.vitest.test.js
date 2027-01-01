@@ -12,6 +12,7 @@ process.env.ROUTER_DRIVER = 'mock';
 process.env.ENABLE_WORKERS = 'false';
 
 const { createApp } = await import('../src/app.js');
+const { signTransactionSocketToken } = await import('../src/lib/portalToken.js');
 const { classifyDarajaHttpError, classifyDarajaResult, inspectCallbackConfig } = await import(
   '../src/lib/mpesaErrors.js'
 );
@@ -471,9 +472,15 @@ describe('Stage D: Daraja Sandbox Diagnostics, Config Validation & Clear Failure
           createdAt: new Date(),
         });
 
+        const socketToken = signTransactionSocketToken({
+          transactionId: txId,
+          secret: TEST_JWT_SECRET,
+        });
         const socket = ioClient(baseUrl, { transports: ['websocket'] });
         await new Promise((resolve) => {
-          socket.on('connect', () => socket.emit('transaction:subscribe', { transactionId: txId }, resolve));
+          socket.on('connect', () =>
+            socket.emit('transaction:subscribe', { transactionId: txId, socketToken }, resolve),
+          );
         });
         const socketEventPromise = new Promise((resolve) => socket.once('payment:updated', resolve));
 

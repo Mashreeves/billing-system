@@ -808,9 +808,10 @@ describe('Phase 3: Session HTTP endpoints & full payment-to-access end-to-end fl
     });
     const initBody = await initRes.json();
     assert.equal(initRes.status, 202);
-    const { transactionId, checkoutRequestId } = initBody.data;
+    const { transactionId, checkoutRequestId, socketToken } = initBody.data;
+    assert.ok(socketToken);
 
-    // 2. Subscribe via Socket.IO and wait for full PAID -> PROVISIONING -> ACTIVE progression
+    // 2. Subscribe via Socket.IO with signed socketToken and wait for full PAID -> PROVISIONING -> ACTIVE progression
     const socket = createSocketClient(baseUrl, { transports: ['websocket'] });
     const liveEvents = [];
 
@@ -820,9 +821,10 @@ describe('Phase 3: Session HTTP endpoints & full payment-to-access end-to-end fl
         socket.on('connect_error', reject);
       });
 
-      await new Promise((resolve) => {
-        socket.emit('transaction:subscribe', { transactionId }, resolve);
+      const subAck = await new Promise((resolve) => {
+        socket.emit('transaction:subscribe', { transactionId, socketToken }, resolve);
       });
+      assert.equal(subAck.ok, true);
 
       const activePromise = new Promise((resolve) => {
         socket.on('payment:updated', (data) => liveEvents.push({ event: 'payment:updated', data }));

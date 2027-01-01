@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -16,6 +17,11 @@ const optionalCallbackSecret = z.preprocess(
 const optionalJwtSecret = z.preprocess(
   (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
   z.string().min(32, 'JWT_SECRET must be at least 32 characters long').optional(),
+);
+
+const optionalEncryptionKey = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().min(32, 'ENCRYPTION_KEY must be at least 32 characters long').optional(),
 );
 
 const optionalVoucherPepper = z.preprocess(
@@ -161,8 +167,9 @@ const envSchema = z
       .transform((value) => value === 'true'),
     MIKROTIK_TLS_REJECT_UNAUTHORIZED: z
       .enum(['true', 'false'])
-      .default('false')
-      .transform((value) => value === 'true'),
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true')),
+    MIKROTIK_TLS_CA_PATH: optionalNonEmptyString,
     MIKROTIK_TIMEOUT_SECONDS: z.coerce.number().int().positive().default(10),
     MIKROTIK_REUSE_CONNECTIONS: z
       .enum(['true', 'false'])
@@ -194,7 +201,7 @@ const envSchema = z
       .transform((value) => value === 'true'),
 
     // Admin JWT auth, encryption & httpOnly cookie session
-    ENCRYPTION_KEY: optionalNonEmptyString,
+    ENCRYPTION_KEY: optionalEncryptionKey,
     JWT_SECRET: optionalJwtSecret,
     JWT_EXPIRES_IN: z.string().trim().min(1).default('8h'),
     ADMIN_SESSION_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
@@ -204,7 +211,7 @@ const envSchema = z
       .transform((value) => (value === undefined ? undefined : value === 'true')),
   })
   .superRefine((env, ctx) => {
-    // In production, refuse to start without complete M-Pesa, JWT, and voucher pepper secrets.
+    // In production, refuse to start without complete M-Pesa, JWT, encryption key, and voucher pepper secrets.
     if (env.NODE_ENV === 'production') {
       const requiredInProd = [
         'MPESA_CONSUMER_KEY',
@@ -212,6 +219,7 @@ const envSchema = z
         'MPESA_PASSKEY',
         'MPESA_CALLBACK_SECRET',
         'JWT_SECRET',
+        'ENCRYPTION_KEY',
         'VOUCHER_PEPPER',
       ];
       for (const key of requiredInProd) {
@@ -244,6 +252,14 @@ const envSchema = z
         code: z.ZodIssueCode.custom,
         path: ['VOUCHER_PEPPER'],
         message: 'VOUCHER_PEPPER (>= 32 chars) must be set in .env (generate with npm run secrets:generate)',
+      });
+    }
+
+    if (env.MIKROTIK_TLS_CA_PATH && !fs.existsSync(env.MIKROTIK_TLS_CA_PATH)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MIKROTIK_TLS_CA_PATH'],
+        message: `MIKROTIK_TLS_CA_PATH file does not exist: ${env.MIKROTIK_TLS_CA_PATH}`,
       });
     }
 
@@ -323,6 +339,10 @@ export function loadConfig(rawEnv = process.env) {
   const tetherTtlValues = env.TETHER_TTL_VALUES.split(',')
     .map((part) => Number.parseInt(part.trim(), 10))
     .filter((ttl) => Number.isInteger(ttl) && ttl >= 1 && ttl <= 255);
+
+  const mikrotikTlsCa = env.MIKROTIK_TLS_CA_PATH
+    ? fs.readFileSync(env.MIKROTIK_TLS_CA_PATH, 'utf8')
+    : '';
 
   return Object.freeze({
     nodeEnv: env.NODE_ENV,
@@ -411,7 +431,10 @@ export function loadConfig(rawEnv = process.env) {
       user: env.MIKROTIK_USER ?? '',
       password: env.MIKROTIK_PASSWORD ?? '',
       tls: env.MIKROTIK_TLS,
-      tlsRejectUnauthorized: env.MIKROTIK_TLS_REJECT_UNAUTHORIZED,
+      tlsRejectUnauthorized:
+        env.MIKROTIK_TLS_REJECT_UNAUTHORIZED ?? (env.NODE_ENV === 'production'),
+      tlsCaPath: env.MIKROTIK_TLS_CA_PATH ?? '',
+      tlsCa: mikrotikTlsCa,
       timeoutSeconds: env.MIKROTIK_TIMEOUT_SECONDS,
       reuseConnections: env.MIKROTIK_REUSE_CONNECTIONS,
       maxRetries: env.MIKROTIK_MAX_RETRIES,

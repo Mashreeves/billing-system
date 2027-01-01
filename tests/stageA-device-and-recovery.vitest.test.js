@@ -456,7 +456,7 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
     expect(provBody.data.retryTriggered).toBe(true);
     expect(queuedAuthorize.some((j) => j.payload.transactionId === paidNoSessTx.id && j.opts?.force)).toBe(true);
 
-    // 4. ACTIVE session -> returns routerLogin for automatic hotspot login
+    // 4. ACTIVE session -> unauthenticated GET omits routerLogin; verified recovery cookie unlocks routerLogin
     const activeTx = await fakePrisma.transaction.create({
       data: {
         customerId: cust.id,
@@ -489,7 +489,26 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
     expect(actRes.status).toBe(200);
     expect(actBody.data.state).toBe('ACTIVE');
     expect(actBody.data.session.remainingSeconds).toBeGreaterThan(3500);
-    expect(actBody.data.session.routerLogin).toEqual({
+    expect(actBody.data.session.hasRouterLogin).toBe(true);
+    expect(actBody.data.session.routerLogin).toBeUndefined();
+
+    // Recovery verifies ownership and issues HTTP-only wifi_portal_access cookie unlocking routerLogin
+    const recAuthRes = await fetch(`${baseUrl}/api/portal/recover`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'QGRACTIVE1', mac: 'AA:BB:CC:DD:10:04' }),
+    });
+    const portalCookie = (recAuthRes.headers.getSetCookie?.() || [])
+      .map((line) => line.split(';')[0])
+      .find((part) => part.startsWith('wifi_portal_access='));
+    expect(portalCookie).toBeTruthy();
+
+    const actAuthRes = await fetch(`${baseUrl}/api/portal/status?mac=AA:BB:CC:DD:10:04`, {
+      headers: { cookie: portalCookie },
+    });
+    const actAuthBody = await actAuthRes.json();
+    expect(actAuthRes.status).toBe(200);
+    expect(actAuthBody.data.session.routerLogin).toEqual({
       username: 'wf_auto_ok',
       password: 'secret_auto_pw',
     });

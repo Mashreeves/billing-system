@@ -7,6 +7,7 @@ import {
 } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { classifyDarajaResult } from '../lib/mpesaErrors.js';
+import { signTransactionSocketToken } from '../lib/portalToken.js';
 import {
   calculateCustomHoursPriceKes,
   CUSTOM_HOURLY_PACKAGE_CODE,
@@ -35,13 +36,109 @@ export function createBillingService({
   realtime = realtimeEvents,
   pricing = null,
   portalConfig = config.portal,
+  authConfig = config.auth,
   log = logger,
 } = {}) {
   const resolvedPricing =
     pricing || (prismaClient === prisma ? defaultPricingService : createPricingService({ prismaClient, log }));
-  async function initiatePayment({ packageId, phone, mac, macAddress, ip, ipAddress, addTime = false }) {
+
+  /**
+   * Resolve the target multi-site Router record by explicit routerId or captive-portal
+   * nas_id (Router.nasIdentifier). Falls back to null (default .env router) with a warning
+   * when no nas_id/routerId is provided or no active matching Router exists.
+   */
+  async function resolveTargetRouterId({ routerId = null, nasId = null, macAddress = null } = {}) {
+    const cleanNasId = typeof nasId === 'string' && nasId.trim() ? nasId.trim() : null;
+    const cleanRouterId = typeof routerId === 'string' && routerId.trim() ? routerId.trim() : null;
+
+    if (!cleanRouterId && !cleanNasId) {
+      log.warn(
+        { macAddress },
+        'Checkout started without nas_id or routerId; falling back to default .env router',
+      );
+      return null;
+    }
+
+    if (!prismaClient?.router) {
+      return cleanRouterId;
+    }
+
+    if (cleanRouterId) {
+      const byId = prismaClient.router.findFirst
+        ? await prismaClient.router
+            .findFirst({
+              where: { id: cleanRouterId, isActive: true },
+              select: { id: true, nasIdentifier: true },
+            })
+            .catch(() => null)
+        : prismaClient.router.findUnique
+          ? await prismaClient.router
+              .findUnique({
+                where: { id: cleanRouterId },
+                select: { id: true, isActive: true },
+              })
+              .catch(() => null)
+          : null;
+
+      if (byId && byId.isActive !== false) {
+        return byId.id;
+      }
+
+      log.warn(
+        { routerId: cleanRouterId, macAddress },
+        'Requested routerId was not found or inactive; falling back to nas_id/default router',
+      );
+    }
+
+    if (cleanNasId) {
+      const byNas = prismaClient.router.findFirst
+        ? await prismaClient.router
+            .findFirst({
+              where: { nasIdentifier: cleanNasId, isActive: true },
+              select: { id: true, nasIdentifier: true },
+            })
+            .catch(() => null)
+        : prismaClient.router.findUnique
+          ? await prismaClient.router
+              .findUnique({
+                where: { nasIdentifier: cleanNasId },
+                select: { id: true, isActive: true },
+              })
+              .catch(() => null)
+          : null;
+
+      if (byNas && byNas.isActive !== false) {
+        return byNas.id;
+      }
+
+      log.warn(
+        { nasId: cleanNasId, macAddress },
+        'No active Router matches nas_id; falling back to default .env router',
+      );
+    }
+
+    return null;
+  }
+
+  async function initiatePayment({
+    packageId,
+    phone,
+    mac,
+    macAddress,
+    ip,
+    ipAddress,
+    nasId = null,
+    nas_id = null,
+    routerId = null,
+    addTime = false,
+  }) {
     const resolvedMac = mac || macAddress;
     const resolvedIp = ip || ipAddress || null;
+    const resolvedRouterId = await resolveTargetRouterId({
+      routerId,
+      nasId: nasId || nas_id,
+      macAddress: resolvedMac,
+    });
 
     // Always read authoritative price from PostgreSQL; NEVER trust any client-sent amount.
     const pkg = await prismaClient.package.findFirst({
@@ -111,6 +208,7 @@ export function createBillingService({
       data: {
         customerId: customer.id,
         packageId: pkg.id,
+        ...(resolvedRouterId ? { routerId: resolvedRouterId } : {}),
         phone,
         macAddress: resolvedMac,
         ipAddress: resolvedIp,
@@ -149,8 +247,16 @@ export function createBillingService({
       },
     });
 
+    const socketToken = signTransactionSocketToken({
+      transactionId: updatedTransaction.id,
+      macAddress: resolvedMac,
+      secret: authConfig?.jwtSecret || null,
+    });
+
     return {
       transactionId: updatedTransaction.id,
+      routerId: updatedTransaction.routerId || resolvedRouterId || null,
+      socketToken,
       checkoutRequestId: updatedTransaction.checkoutRequestId,
       status: updatedTransaction.status,
       amountKes: updatedTransaction.amountKes,
@@ -169,9 +275,25 @@ export function createBillingService({
    * Server validates integer hours against admin PricingSettings and computes the exact
    * whole-KES price; callback verification still checks the stored Transaction.amountKes.
    */
-  async function initiateHourlyPayment({ hours, phone, mac, macAddress, ip, ipAddress, addTime = false }) {
+  async function initiateHourlyPayment({
+    hours,
+    phone,
+    mac,
+    macAddress,
+    ip,
+    ipAddress,
+    nasId = null,
+    nas_id = null,
+    routerId = null,
+    addTime = false,
+  }) {
     const resolvedMac = mac || macAddress;
     const resolvedIp = ip || ipAddress || null;
+    const resolvedRouterId = await resolveTargetRouterId({
+      routerId,
+      nasId: nasId || nas_id,
+      macAddress: resolvedMac,
+    });
 
     const settings = await resolvedPricing.getSettings();
     if (!settings.buyByHourEnabled) {
@@ -298,6 +420,7 @@ export function createBillingService({
       data: {
         customerId: customer.id,
         packageId: hourlyPkg.id,
+        ...(resolvedRouterId ? { routerId: resolvedRouterId } : {}),
         phone,
         macAddress: resolvedMac,
         ipAddress: resolvedIp,
@@ -336,8 +459,16 @@ export function createBillingService({
       },
     });
 
+    const socketToken = signTransactionSocketToken({
+      transactionId: updatedTransaction.id,
+      macAddress: resolvedMac,
+      secret: authConfig?.jwtSecret || null,
+    });
+
     return {
       transactionId: updatedTransaction.id,
+      routerId: updatedTransaction.routerId || resolvedRouterId || null,
+      socketToken,
       checkoutRequestId: updatedTransaction.checkoutRequestId,
       status: updatedTransaction.status,
       amountKes: updatedTransaction.amountKes,

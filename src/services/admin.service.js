@@ -63,11 +63,14 @@ function sanitizeRouterRecord(record, liveStatus = null) {
   return {
     id: record.id,
     name: record.name,
+    nasIdentifier: record.nasIdentifier || null,
+    siteId: record.siteId || null,
     driver: record.driver,
     host: record.host,
     port: record.port,
     username: record.username || null,
     hasPassword: Boolean(record.password),
+    hasRadiusSecret: Boolean(record.radiusSecret),
     useTls: Boolean(record.useTls),
     hotspotServer: record.hotspotServer || 'all',
     location: record.location || null,
@@ -753,18 +756,34 @@ export function createAdminService({
       throw new ConflictError(`A router named "${data.name}" already exists`);
     }
 
-    const encryptedPassword = data.password
-      ? encryptSecret(data.password, config.security?.encryptionKey || authConfig?.jwtSecret)
+    if (data.nasIdentifier) {
+      const existingNas = await prismaClient.router.findUnique({
+        where: { nasIdentifier: data.nasIdentifier },
+        select: { id: true },
+      });
+      if (existingNas) {
+        throw new ConflictError(`A router with NAS identifier "${data.nasIdentifier}" already exists`);
+      }
+    }
+
+    const encryptionKey =
+      config.security?.encryptionKey || (config.isProd ? '' : authConfig?.jwtSecret);
+    const encryptedPassword = data.password ? encryptSecret(data.password, encryptionKey) : null;
+    const encryptedRadiusSecret = data.radiusSecret
+      ? encryptSecret(data.radiusSecret, encryptionKey)
       : null;
 
     const created = await prismaClient.router.create({
       data: {
         name: data.name,
+        nasIdentifier: data.nasIdentifier || null,
+        siteId: data.siteId || null,
         driver: data.driver,
         host: data.host,
         port: data.port,
         username: data.username || null,
         password: encryptedPassword,
+        radiusSecret: encryptedRadiusSecret,
         useTls: data.useTls,
         hotspotServer: data.hotspotServer,
         location: data.location || null,
@@ -803,14 +822,32 @@ export function createAdminService({
     }
 
     const updateData = { ...data };
-    // Never overwrite a saved password with an empty string when editing other fields.
+    const encryptionKey =
+      config.security?.encryptionKey || (config.isProd ? '' : authConfig?.jwtSecret);
+
+    if (updateData.nasIdentifier && updateData.nasIdentifier !== existing.nasIdentifier) {
+      const conflictNas = await prismaClient.router.findUnique({
+        where: { nasIdentifier: updateData.nasIdentifier },
+        select: { id: true },
+      });
+      if (conflictNas && conflictNas.id !== routerId) {
+        throw new ConflictError(
+          `A router with NAS identifier "${updateData.nasIdentifier}" already exists`,
+        );
+      }
+    }
+
+    // Never overwrite saved secrets with empty strings when editing other fields.
     if (updateData.password === '' || updateData.password === null) {
       delete updateData.password;
     } else if (updateData.password !== undefined) {
-      updateData.password = encryptSecret(
-        updateData.password,
-        config.security?.encryptionKey || authConfig?.jwtSecret,
-      );
+      updateData.password = encryptSecret(updateData.password, encryptionKey);
+    }
+
+    if (updateData.radiusSecret === '' || updateData.radiusSecret === null) {
+      delete updateData.radiusSecret;
+    } else if (updateData.radiusSecret !== undefined) {
+      updateData.radiusSecret = encryptSecret(updateData.radiusSecret, encryptionKey);
     }
 
     const updated = await prismaClient.router.update({
@@ -825,7 +862,10 @@ export function createAdminService({
       targetType: 'ROUTER',
       targetId: updated.id,
       ipAddress,
-      metadata: { name: updated.name, fields: Object.keys(data).filter((k) => k !== 'password') },
+      metadata: {
+        name: updated.name,
+        fields: Object.keys(data).filter((k) => k !== 'password' && k !== 'radiusSecret'),
+      },
     });
 
     log.info({ adminId, routerId: updated.id, driver: updated.driver }, 'Admin updated router');
@@ -862,8 +902,10 @@ export function createAdminService({
       };
     } else {
       try {
+        const encryptionKey =
+          config.security?.encryptionKey || (config.isProd ? '' : authConfig?.jwtSecret);
         const plainPassword = record.password
-          ? decryptSecret(record.password, config.security?.encryptionKey || authConfig?.jwtSecret)
+          ? decryptSecret(record.password, encryptionKey)
           : '';
         const probeFn =
           probeMikrotik ||
@@ -880,6 +922,8 @@ export function createAdminService({
           password: plainPassword,
           tls: record.useTls,
           tlsRejectUnauthorized: config.router.tlsRejectUnauthorized,
+          tlsCa: config.router.tlsCa,
+          tlsCaPath: config.router.tlsCaPath,
           timeoutSeconds: 3,
           reuseConnections: false,
           maxRetries: 0,

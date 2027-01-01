@@ -49,6 +49,7 @@ export function createRouter(deps = {}) {
       portalConfig: deps.portalConfig,
       mpesaConfig: deps.mpesaConfig,
       deviceSwitchConfig: deps.deviceSwitchConfig,
+      authConfig: deps.authConfig,
       recoverIpLimiter: deps.recoveryIpRateLimiter,
       recoverMacLimiter: deps.recoveryMacRateLimiter,
     }),
@@ -59,6 +60,7 @@ export function createRouter(deps = {}) {
     createPaymentsRouter({
       billingService: deps.billingService,
       mpesaConfig: deps.mpesaConfig,
+      authConfig: deps.authConfig,
     }),
   );
   router.use(
@@ -71,6 +73,7 @@ export function createRouter(deps = {}) {
   router.use(
     '/api/sessions',
     createSessionsRouter(deps.sessionService, {
+      authConfig: deps.authConfig,
       switchIpLimiter: deps.deviceSwitchIpRateLimiter,
       switchTargetLimiter: deps.deviceSwitchTargetRateLimiter,
     }),
@@ -79,6 +82,7 @@ export function createRouter(deps = {}) {
     '/api/vouchers',
     createVouchersRouter({
       voucherService: deps.voucherService,
+      authConfig: deps.authConfig,
       ipRateLimiter: deps.voucherIpRateLimiter,
       macRateLimiter: deps.voucherMacRateLimiter,
       lostCodeIpLimiter: deps.lostCodeIpRateLimiter,

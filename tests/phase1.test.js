@@ -48,6 +48,7 @@ describe('Phase 1: Config loader', () => {
       MPESA_CALLBACK_BASE_URL: 'https://api.example.com',
       MPESA_CALLBACK_SECRET: 'production-callback-secret-1234',
       JWT_SECRET: 'a-very-long-production-jwt-secret-key-32-chars',
+      ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       VOUCHER_PEPPER: 'a-very-long-production-voucher-pepper-32-chars',
     });
 
@@ -55,6 +56,7 @@ describe('Phase 1: Config loader', () => {
     assert.equal(parsed.isProd, true);
     assert.deepEqual(parsed.corsOrigins, ['https://portal.example.com', 'https://admin.example.com']);
     assert.equal(parsed.routerDriver, 'mikrotik');
+    assert.equal(parsed.router.tlsRejectUnauthorized, true);
     assert.equal(parsed.mpesa.baseUrl, 'https://api.safaricom.co.ke');
     assert.equal(Object.isFrozen(parsed), true);
   });

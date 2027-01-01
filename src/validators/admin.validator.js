@@ -158,9 +158,35 @@ export const listTransactionsQuerySchema = z
     path: ['from'],
   });
 
+const optionalNasIdentifierField = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .min(1, 'NAS identifier cannot be empty')
+    .max(64, 'NAS identifier cannot exceed 64 characters')
+    .regex(/^[A-Za-z0-9._-]+$/, 'NAS identifier may contain only letters, numbers, dots, underscores, and hyphens')
+    .nullable()
+    .optional(),
+);
+
+const optionalSiteIdField = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._-]+$/, 'Site ID may contain only letters, numbers, dots, underscores, and hyphens')
+    .nullable()
+    .optional(),
+);
+
 export const createRouterBodySchema = z
   .object({
     name: z.string().trim().min(2, 'Router name must be at least 2 characters').max(80),
+    nasIdentifier: optionalNasIdentifierField,
+    siteId: optionalSiteIdField,
     driver: z.enum(['mock', 'mikrotik']).default('mikrotik'),
     host: z
       .string()
@@ -171,6 +197,7 @@ export const createRouterBodySchema = z
     port: z.coerce.number().int().min(1).max(65535).default(8728),
     username: z.string().trim().max(64).nullable().optional(),
     password: z.string().max(128).nullable().optional(),
+    radiusSecret: z.string().max(128).nullable().optional(),
     useTls: z.boolean().default(false),
     hotspotServer: z.string().trim().min(1).max(64).default('all'),
     location: z.string().trim().max(120).nullable().optional(),
@@ -181,6 +208,8 @@ export const createRouterBodySchema = z
 export const updateRouterBodySchema = z
   .object({
     name: z.string().trim().min(2).max(80).optional(),
+    nasIdentifier: optionalNasIdentifierField,
+    siteId: optionalSiteIdField,
     driver: z.enum(['mock', 'mikrotik']).optional(),
     host: z
       .string()
@@ -192,6 +221,7 @@ export const updateRouterBodySchema = z
     port: z.coerce.number().int().min(1).max(65535).optional(),
     username: z.string().trim().max(64).nullable().optional(),
     password: z.string().max(128).nullable().optional(),
+    radiusSecret: z.string().max(128).nullable().optional(),
     useTls: z.boolean().optional(),
     hotspotServer: z.string().trim().min(1).max(64).optional(),
     location: z.string().trim().max(120).nullable().optional(),

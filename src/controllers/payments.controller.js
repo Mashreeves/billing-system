@@ -1,4 +1,6 @@
+import { config } from '../config/index.js';
 import { asyncHandler } from '../lib/errors.js';
+import { setPortalAccessCookie } from '../lib/portalToken.js';
 import { billingService as defaultBillingService } from '../services/billing.service.js';
 
 function normalizeIp(ip) {
@@ -6,14 +8,25 @@ function normalizeIp(ip) {
   return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
 }
 
-export function createPaymentsController(billingService = defaultBillingService) {
+export function createPaymentsController(
+  billingService = defaultBillingService,
+  { authConfig = config.auth } = {},
+) {
   const initiateStkPush = asyncHandler(async (req, res) => {
     const result = await billingService.initiatePayment(req.body);
 
+    // Issue HTTP-only signed portal cookie binding this browser to its checkout MAC + transactionId.
+    setPortalAccessCookie(req, res, {
+      macAddress: req.body.mac || req.body.macAddress,
+      transactionId: result.transactionId,
+      authConfig,
+    });
+
     // 202 Accepted reflects asynchronous M-Pesa PIN confirmation.
-    // Top-level transactionId satisfies direct consumers; data preserves envelope compatibility.
+    // Top-level transactionId & socketToken satisfy direct consumers; data preserves envelope compatibility.
     res.status(202).json({
       transactionId: result.transactionId,
+      socketToken: result.socketToken,
       data: result,
     });
   });
@@ -21,8 +34,15 @@ export function createPaymentsController(billingService = defaultBillingService)
   const initiateHourlyStkPush = asyncHandler(async (req, res) => {
     const result = await billingService.initiateHourlyPayment(req.body);
 
+    setPortalAccessCookie(req, res, {
+      macAddress: req.body.mac || req.body.macAddress,
+      transactionId: result.transactionId,
+      authConfig,
+    });
+
     res.status(202).json({
       transactionId: result.transactionId,
+      socketToken: result.socketToken,
       data: result,
     });
   });

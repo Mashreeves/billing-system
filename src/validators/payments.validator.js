@@ -32,9 +32,25 @@ const optionalNormalizedMacField = z
   })
   .optional();
 
+const optionalNasIdField = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z
+    .string()
+    .trim()
+    .min(1, 'nas_id cannot be empty')
+    .max(64, 'nas_id cannot exceed 64 characters')
+    .regex(/^[A-Za-z0-9._-]+$/, 'nas_id contains invalid characters')
+    .optional(),
+);
+
+const optionalRouterIdField = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().uuid('routerId must be a valid UUID').optional(),
+);
+
 /**
- * Validates POST /api/payments/stk-push body: { packageId, phone, mac }
- * (also accepts macAddress/ipAddress aliases for captive-portal compatibility).
+ * Validates POST /api/payments/stk-push body: { packageId, phone, mac, nas_id?, routerId? }
+ * (also accepts macAddress/ipAddress/nasId aliases for captive-portal compatibility).
  * Unknown fields such as a client-supplied "amount" are intentionally stripped
  * so checkout pricing ALWAYS comes from the Package row in PostgreSQL.
  */
@@ -50,6 +66,9 @@ export const stkPushBodySchema = z
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
       .optional(),
+    nas_id: optionalNasIdField,
+    nasId: optionalNasIdField,
+    routerId: optionalRouterIdField,
     addTime: z.boolean().optional().default(false),
   })
   .superRefine((data, ctx) => {
@@ -67,6 +86,8 @@ export const stkPushBodySchema = z
     mac: data.mac || data.macAddress,
     macAddress: data.mac || data.macAddress,
     ipAddress: data.ip || data.ipAddress,
+    nasId: data.nasId || data.nas_id || null,
+    routerId: data.routerId || null,
     addTime: Boolean(data.addTime),
   }));
 
@@ -86,6 +107,9 @@ export const hourlyStkPushBodySchema = z
       .trim()
       .ip({ message: 'ipAddress must be a valid IPv4 or IPv6 address' })
       .optional(),
+    nas_id: optionalNasIdField,
+    nasId: optionalNasIdField,
+    routerId: optionalRouterIdField,
     addTime: z.boolean().optional().default(false),
   })
   .superRefine((data, ctx) => {
@@ -103,6 +127,8 @@ export const hourlyStkPushBodySchema = z
     mac: data.mac || data.macAddress,
     macAddress: data.mac || data.macAddress,
     ipAddress: data.ip || data.ipAddress,
+    nasId: data.nasId || data.nas_id || null,
+    routerId: data.routerId || null,
     addTime: Boolean(data.addTime),
   }));
 

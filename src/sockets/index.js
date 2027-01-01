@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../config/index.js';
 import { logger } from '../lib/logger.js';
 import { normalizeMacAddress } from '../lib/normalizers.js';
+import { verifyTransactionSocketToken } from '../lib/portalToken.js';
 import { prisma } from '../lib/prisma.js';
 import {
   ADMIN_SESSION_COOKIE,
@@ -38,6 +39,22 @@ function extractMac(payload) {
   if (typeof payload === 'string') return payload;
   if (payload && typeof payload === 'object') return payload.mac || payload.macAddress;
   return undefined;
+}
+
+function extractTransactionSocketToken(socket, payload) {
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.socketToken === 'string' && payload.socketToken.trim()) {
+      return payload.socketToken.trim();
+    }
+    if (typeof payload.token === 'string' && payload.token.trim()) {
+      return payload.token.trim();
+    }
+  }
+  const handshakeTok = socket.handshake?.auth?.socketToken || socket.handshake?.auth?.token;
+  if (typeof handshakeTok === 'string' && handshakeTok.trim()) {
+    return handshakeTok.trim();
+  }
+  return '';
 }
 
 function extractSocketAdminToken(socket, payload) {
@@ -86,6 +103,23 @@ export function initSocketServer(
       if (!parsed.success) {
         if (typeof ack === 'function') {
           ack({ ok: false, error: 'Invalid transactionId' });
+        }
+        return;
+      }
+
+      const token = extractTransactionSocketToken(socket, payload);
+      const verified = verifyTransactionSocketToken(token, {
+        transactionId: parsed.data,
+        secret: authConfig?.jwtSecret || null,
+      });
+
+      if (!verified) {
+        log.warn(
+          { socketId: socket.id, transactionId: parsed.data },
+          'Rejected unauthenticated or mismatched transaction:subscribe attempt',
+        );
+        if (typeof ack === 'function') {
+          ack({ ok: false, error: 'Invalid or missing socketToken' });
         }
         return;
       }

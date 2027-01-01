@@ -12,7 +12,7 @@
     -->
     <meta
       http-equiv="refresh"
-      content="0; url=http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
+      content="0; url=http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&nas_id=$(identity)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
     />
     <title>Connecting to WiFi Portal...</title>
     <style>
@@ -54,7 +54,7 @@
       <a
         id="portal-link"
         class="btn"
-        href="http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
+        href="http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&nas_id=$(identity)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
       >
         Continue to WiFi Portal
       </a>

@@ -488,7 +488,8 @@ describe('M-Pesa STK Push, Callbacks, Idempotency, Jobs & Live Socket.IO', () =>
         mac: 'AA:BB:CC:DD:EE:02',
       }),
     });
-    const { transactionId, data: initData } = await initRes.json();
+    const { transactionId, socketToken, data: initData } = await initRes.json();
+    expect(socketToken).toBeTruthy();
 
     const socket = createSocketClient(baseUrl, { transports: ['websocket'] });
     const received = [];
@@ -499,8 +500,14 @@ describe('M-Pesa STK Push, Callbacks, Idempotency, Jobs & Live Socket.IO', () =>
         socket.on('connect_error', reject);
       });
 
-      const ack = await new Promise((resolve) => {
+      // Unauthenticated subscribe must be rejected
+      const badAck = await new Promise((resolve) => {
         socket.emit('transaction:subscribe', { transactionId }, resolve);
+      });
+      expect(badAck.ok).toBe(false);
+
+      const ack = await new Promise((resolve) => {
+        socket.emit('transaction:subscribe', { transactionId, socketToken }, resolve);
       });
       expect(ack).toEqual({ ok: true, room: transactionId });
 

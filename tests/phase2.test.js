@@ -774,7 +774,8 @@ describe('Phase 2: Payment HTTP routes, callback guard & live Socket.IO events',
     assert.equal(initRes.status, 202);
     assert.equal(initBody.transactionId, initBody.data.transactionId);
     assert.equal(initBody.data.status, 'PENDING');
-    const { transactionId, checkoutRequestId } = initBody.data;
+    const { transactionId, checkoutRequestId, socketToken } = initBody.data;
+    assert.ok(socketToken);
 
     const socket = createSocketClient(baseUrl, { transports: ['websocket'] });
     const received = [];
@@ -786,7 +787,7 @@ describe('Phase 2: Payment HTTP routes, callback guard & live Socket.IO events',
       });
 
       const subAck = await new Promise((resolve) => {
-        socket.emit('transaction:subscribe', { transactionId }, resolve);
+        socket.emit('transaction:subscribe', { transactionId, socketToken }, resolve);
       });
       assert.equal(subAck.ok, true);
       assert.equal(subAck.room, transactionId);

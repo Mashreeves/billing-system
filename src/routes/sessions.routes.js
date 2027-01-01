@@ -17,12 +17,13 @@ import {
 export function createSessionsRouter(
   sessionService,
   {
+    authConfig,
     switchIpLimiter = deviceSwitchIpRateLimiter,
     switchTargetLimiter = deviceSwitchTargetRateLimiter,
   } = {},
 ) {
   const router = Router();
-  const controller = createSessionsController(sessionService);
+  const controller = createSessionsController(sessionService, { authConfig });
 
   router.get(
     '/current',

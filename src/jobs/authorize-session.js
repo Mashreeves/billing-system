@@ -6,7 +6,7 @@ import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { logRedisErrorThrottled } from '../lib/redis.js';
 import { notificationService } from '../services/notification.service.js';
-import { routerManager, routerService } from '../services/router.js';
+import { createRouterManager, routerManager, routerService } from '../services/router.js';
 import { createVoucherService, voucherService as defaultVoucherService } from '../services/voucher.service.js';
 import { realtimeEvents } from '../sockets/index.js';
 import { buildBullConnectionOptions, QUEUE_NAMES } from './queues.js';
@@ -38,7 +38,13 @@ export function createAuthorizeSessionProcessor({
   realtime = realtimeEvents,
   log = logger,
 } = {}) {
-  const effectiveManager = manager || (router === routerService ? routerManager : null);
+  const effectiveManager =
+    manager ||
+    (router === routerService
+      ? routerManager
+      : prismaClient?.router?.findUnique
+        ? createRouterManager({ prismaClient, defaultRouter: router, log })
+        : null);
   const resolvedNotifications =
     notifications || (prismaClient === prisma ? notificationService : null);
   const resolvedVouchers =
@@ -319,7 +325,8 @@ export function createAuthorizeSessionProcessor({
       data: { provisionAttempts: { increment: 1 } },
     });
 
-    const targetRouter = await resolveRouter(session.routerId || transaction.routerId);
+    const targetRouterId = session.routerId || transaction.routerId || null;
+    const targetRouter = await resolveRouter(targetRouterId);
     let routerResult;
     try {
       routerResult = await targetRouter.grantAccess({
@@ -395,6 +402,7 @@ export function createAuthorizeSessionProcessor({
       {
         transactionId: transaction.id,
         sessionId: activeSession.id,
+        routerId: targetRouterId,
         macAddress: activeSession.macAddress,
         driver: targetRouter.driverName,
         expiresAt,

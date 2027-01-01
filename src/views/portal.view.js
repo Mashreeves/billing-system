@@ -43,6 +43,7 @@ export function renderPortalHtml({
 
   const macAttr = escapeHtml(redirect.mac || '');
   const ipAttr = escapeHtml(redirect.ip || '');
+  const nasIdAttr = escapeHtml(redirect.nasId || '');
   const linkLoginAttr = escapeHtml(redirect.linkLogin || '');
   const linkOrigAttr = escapeHtml(redirect.linkOrig || '');
   const txAttr = escapeHtml(redirect.tx || '');
@@ -68,7 +69,7 @@ export function renderPortalHtml({
 <body>
 <a class="sk" href="#portal-app">Skip to content</a>
 <header class="hd"><div class="hi"><div class="br"><img class="bl" src="${logoPath}" alt="${brandName}" width="32" height="32"><span class="bn">${brandName}</span></div><div class="hc"><button type="button" class="tg" id="theme-toggle" aria-pressed="false">Dark</button></div></div></header>
-<main class="pm" id="portal-app" data-mac="${macAttr}" data-mac-invalid="${redirect.macInvalid ? 'true' : 'false'}" data-ip="${ipAttr}" data-link-login="${linkLoginAttr}" data-link-orig="${linkOrigAttr}" data-tx="${txAttr}" data-stk-timeout-ms="${Number(stkTimeoutMs) || 300000}" data-terms-version="${termsVersion}">
+<main class="pm" id="portal-app" data-mac="${macAttr}" data-mac-invalid="${redirect.macInvalid ? 'true' : 'false'}" data-ip="${ipAttr}" data-nas-id="${nasIdAttr}" data-link-login="${linkLoginAttr}" data-link-orig="${linkOrigAttr}" data-tx="${txAttr}" data-stk-timeout-ms="${Number(stkTimeoutMs) || 300000}" data-terms-version="${termsVersion}">
 <div class="ba be" id="offline-banner" role="alert" hidden>You are offline. Check your WiFi and try again.</div>
 <section class="ba bw" id="missing-mac-banner" role="alert"${missingMacHidden}><strong>Device not detected</strong><p>${escapeHtml(missingMacBody)}</p></section>
 <section class="sb sbc" id="connecting-banner" aria-live="polite" hidden><span class="ms" aria-hidden="true"></span><div class="sc2"><strong>Payment received, connecting...</strong><p class="mu">Activating your device on the WiFi router.</p><div class="prg ps2" aria-hidden="true"><span class="pb"></span></div></div></section>
