@@ -171,7 +171,7 @@ function sanitizeNasIdentifier(raw) {
 }
 
 function hexToRgb(hex) {
-  const clean = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(1) : '2563eb';
+  const clean = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(1) : '059669';
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
@@ -190,7 +190,7 @@ function darkenHex(hex, factor = 0.82) {
 }
 
 function buildAccentOverrideCss(accentHex) {
-  const safeHex = /^#[0-9A-Fa-f]{6}$/.test(accentHex) ? accentHex : '#2563eb';
+  const safeHex = /^#[0-9A-Fa-f]{6}$/.test(accentHex) ? accentHex : '#059669';
   const hoverHex = darkenHex(safeHex, 0.82);
   const { r, g, b } = hexToRgb(safeHex);
   return (

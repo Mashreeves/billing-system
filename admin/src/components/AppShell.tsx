@@ -238,7 +238,7 @@ export function AppShell() {
         <div className="sidebar-top">
           <div className="sidebar-brand">
             <div className="brand-mark" aria-hidden="true">
-              <Wifi size={19} />
+              <Wifi size={18} strokeWidth={1.75} />
             </div>
             <div className="brand-text">
               <strong className="brand-title">WiFi Billing</strong>
@@ -255,9 +255,9 @@ export function AppShell() {
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           >
             {collapsed ? (
-              <PanelLeftOpen size={17} aria-hidden="true" />
+              <PanelLeftOpen size={16} strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <PanelLeftClose size={17} aria-hidden="true" />
+              <PanelLeftClose size={16} strokeWidth={1.75} aria-hidden="true" />
             )}
           </button>
         </div>
@@ -270,7 +270,7 @@ export function AppShell() {
             className="nav-item muted-link"
             title={collapsed ? 'Customer Portal' : undefined}
           >
-            <Wifi size={16} aria-hidden="true" />
+            <Wifi size={16} strokeWidth={1.75} aria-hidden="true" />
             <span className="nav-label">Customer Portal</span>
           </a>
         </div>
@@ -295,20 +295,20 @@ export function AppShell() {
                   <div className="drawer-header">
                     <div className="sidebar-brand compact">
                       <div className="brand-mark" aria-hidden="true">
-                        <Wifi size={18} />
+                        <Wifi size={18} strokeWidth={1.75} />
                       </div>
                       <Dialog.Title className="brand-title">WiFi Billing Admin</Dialog.Title>
                     </div>
                     <Dialog.Close asChild>
                       <button type="button" className="icon-btn" aria-label="Close navigation menu">
-                        <X size={20} aria-hidden="true" />
+                        <X size={18} strokeWidth={1.75} aria-hidden="true" />
                       </button>
                     </Dialog.Close>
                   </div>
                   <SidebarNav isOwner={isOwner} onNavigate={() => setMobileMenuOpen(false)} />
                   <div className="sidebar-footer">
                     <a href="/portal" className="nav-item muted-link">
-                      <Wifi size={16} aria-hidden="true" />
+                      <Wifi size={16} strokeWidth={1.75} aria-hidden="true" />
                       <span>Customer Portal</span>
                     </a>
                   </div>

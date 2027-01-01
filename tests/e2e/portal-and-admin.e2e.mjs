@@ -360,26 +360,44 @@ async function runE2E() {
     assert.ok(!/Mbps/i.test(pkgText), 'Expected speed (Mbps) to be hidden on portal by default');
     assert.equal(await portalPage.locator('input[type="checkbox"]').count(), 0, 'Expected zero accept checkboxes on /portal');
 
-    // Sticky pay button stays disabled before a valid phone number is entered
-    assert.equal(await portalPage.locator('#pay-submit-btn').isDisabled(), true, 'Pay button must stay disabled until valid phone entered');
+    // Clicking a package card opens the focused checkout modal and auto-focuses the M-Pesa phone input
+    assert.equal(await portalPage.locator('#checkout-modal').isVisible(), false, 'Checkout modal should start closed');
+    await portalPage.locator('.pkg-card').first().click();
+    await portalPage.waitForSelector('#checkout-modal:not([hidden])');
+    const focusedId = await portalPage.evaluate(() => document.activeElement?.id);
+    assert.equal(focusedId, 'phone-input', 'Expected #phone-input to be auto-focused on modal open');
 
-    // Terms modal opens from the terms line and closes cleanly
+    // Invalid phone number shows inline validation error without closing the checkout modal
+    await portalPage.fill('#phone-input', '0712');
+    await portalPage.click('#pay-submit-btn');
+    assert.equal(await portalPage.locator('#checkout-modal').isVisible(), true, 'Checkout modal must stay open on invalid phone');
+    assert.match(await portalPage.locator('#phone-feedback').innerText(), /valid Kenyan number/i);
+
+    // Terms modal opens above checkout modal and closes cleanly back to checkout modal
     await portalPage.click('#open-terms-btn');
     await portalPage.waitForSelector('#terms-modal:not([hidden])');
     await portalPage.click('#terms-ok-btn');
     await portalPage.waitForSelector('#terms-modal', { state: 'hidden' });
+    assert.equal(await portalPage.locator('#checkout-modal').isVisible(), true, 'Checkout modal should remain open after closing Terms');
+
+    // Escape closes the checkout modal cleanly; clicking a package card reopens it
+    await portalPage.keyboard.press('Escape');
+    await portalPage.waitForSelector('#checkout-modal', { state: 'hidden' });
+    await portalPage.locator('.pkg-card').first().click();
+    await portalPage.waitForSelector('#checkout-modal:not([hidden])');
 
     // English-only portal (no Swahili switcher)
     assert.equal(await portalPage.locator('#lang-sw').count(), 0, 'Expected no Swahili switcher on /portal');
     assert.match(await portalPage.locator('#plans-heading').innerText(), /Choose a plan/i);
 
-    // Fill phone -> sticky pay button enables immediately with no checkbox -> submit M-Pesa checkout
+    // Fill valid phone -> click Proceed -> modal closes and waiting screen appears
     await portalPage.fill('#phone-input', e2ePhone);
-    assert.equal(await portalPage.locator('#pay-submit-btn').isDisabled(), false, 'Pay button must enable once package + valid phone chosen');
-    assert.match(await portalPage.locator('#pay-submit-btn').innerText(), /Pay KES \d+ with M-Pesa/);
+    assert.equal(await portalPage.locator('#pay-submit-btn').isDisabled(), false, 'Proceed button must be enabled for valid phone');
+    assert.match(await portalPage.locator('#pay-submit-btn').innerText(), /Proceed/i);
     await portalPage.click('#pay-submit-btn');
 
-    // Waiting screen appears ("Check your phone")
+    // Waiting screen appears ("Check your phone") and checkout modal closes
+    await portalPage.waitForSelector('#checkout-modal', { state: 'hidden' });
     await portalPage.waitForSelector('#payment-status-card:not([hidden])');
     const waitTitle = await portalPage.locator('#status-title').innerText();
     assert.match(waitTitle, /Check your phone/i);
@@ -441,7 +459,11 @@ async function runE2E() {
     await portalPage.click('#add-time-btn');
     await portalPage.waitForSelector('#portal-flow:not([hidden])');
     await portalPage.waitForSelector('#add-time-banner:not([hidden])');
+    await portalPage.locator('.pkg-card').first().click();
+    await portalPage.waitForSelector('#checkout-modal:not([hidden])');
     assert.match(await portalPage.locator('#pay-submit-btn').innerText(), /Add Time/i);
+    await portalPage.click('#ck-cancel-btn');
+    await portalPage.waitForSelector('#checkout-modal', { state: 'hidden' });
     assert.equal(await portalPage.locator('#active-session-card').isVisible(), true);
     await portalPage.click('#cancel-add-time-btn');
     await portalPage.waitForSelector('#portal-flow', { state: 'hidden' });
@@ -516,6 +538,8 @@ async function runE2E() {
       waitUntil: 'networkidle',
     });
     await expPage.waitForSelector('.pkg-card');
+    await expPage.locator('.pkg-card').first().click();
+    await expPage.waitForSelector('#checkout-modal:not([hidden])');
     await expPage.fill('#phone-input', e2eExpPhone);
     await expPage.click('#pay-submit-btn');
     await expPage.waitForSelector('#payment-status-card:not([hidden])');

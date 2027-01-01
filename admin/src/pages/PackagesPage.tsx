@@ -233,13 +233,15 @@ export function PackagesPage() {
               className={`card pkg-admin-card${pkg.isActive ? '' : ' inactive'}`}
             >
               <div className="pkg-admin-head">
-                <div className="pkg-admin-title">
-                  <h3>{pkg.name}</h3>
-                  <div className="muted mono">{pkg.code}</div>
-                </div>
+                <span className="pkg-admin-dur">{formatDuration(pkg.durationMinutes)}</span>
                 <span className={`pill ${pkg.isActive ? 'pill-active' : 'pill-expired'}`}>
                   {pkg.isActive ? 'ACTIVE' : 'INACTIVE'}
                 </span>
+              </div>
+
+              <div className="pkg-admin-title">
+                <h3>{pkg.name}</h3>
+                <div className="muted mono">{pkg.code}</div>
               </div>
 
               {pkg.description && <p className="pkg-admin-desc">{pkg.description}</p>}

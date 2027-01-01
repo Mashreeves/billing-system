@@ -87,58 +87,62 @@ export function LoginPage() {
         </button>
       </div>
 
-      <section className="card auth-card">
-        <div className="auth-brand">
-          <div className="brand-mark" aria-hidden="true">
-            <Wifi size={22} />
-          </div>
-          <div>
-            <h1>WiFi Billing Admin</h1>
-            <p className="muted">Sign in to your operator account.</p>
+      <section className="card auth-card auth-card-split">
+        <div className="auth-header">
+          <div className="auth-brand">
+            <div className="brand-mark" aria-hidden="true">
+              <Wifi size={20} strokeWidth={1.75} />
+            </div>
+            <div>
+              <h1>WiFi Billing Admin</h1>
+              <p className="muted">Sign in to your operator console.</p>
+            </div>
           </div>
         </div>
 
-        {error && (
-          <div className="alert alert-error" role="alert">
-            {error}
+        <div className="auth-body">
+          {error && (
+            <div className="alert alert-error" role="alert">
+              {error}
+            </div>
+          )}
+
+          <form className="form-stack" onSubmit={handleSubmit} noValidate>
+            <div className="field">
+              <label htmlFor="login-email">Email Address</label>
+              <input
+                id="login-email"
+                type="email"
+                autoComplete="username"
+                placeholder="admin@wifibilling.local"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="login-password">Password</label>
+              <input
+                id="login-password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+            </div>
+
+            <button type="submit" className="btn btn-primary btn-full" disabled={submitting}>
+              <LogIn size={16} strokeWidth={1.75} aria-hidden="true" />
+              <span>{submitting ? 'Signing in...' : 'Sign In'}</span>
+            </button>
+          </form>
+
+          <div className="auth-footer">
+            <a href="/portal">Open Customer Captive Portal</a>
           </div>
-        )}
-
-        <form className="form-stack" onSubmit={handleSubmit} noValidate>
-          <div className="field">
-            <label htmlFor="login-email">Email Address</label>
-            <input
-              id="login-email"
-              type="email"
-              autoComplete="username"
-              placeholder="admin@wifibilling.local"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="login-password">Password</label>
-            <input
-              id="login-password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </div>
-
-          <button type="submit" className="btn btn-primary btn-full" disabled={submitting}>
-            <LogIn size={16} aria-hidden="true" />
-            <span>{submitting ? 'Signing in...' : 'Sign In'}</span>
-          </button>
-        </form>
-
-        <div className="auth-footer">
-          <a href="/portal">Open Customer Captive Portal</a>
         </div>
       </section>
     </main>

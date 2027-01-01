@@ -117,8 +117,8 @@ const envSchema = z
     PORTAL_ACCENT_COLOR: z
       .string()
       .trim()
-      .regex(/^#[0-9A-Fa-f]{6}$/, 'PORTAL_ACCENT_COLOR must be a 6-digit hex color like #2563eb')
-      .default('#2563eb'),
+      .regex(/^#[0-9A-Fa-f]{6}$/, 'PORTAL_ACCENT_COLOR must be a 6-digit hex color like #059669')
+      .default('#059669'),
     PORTAL_SUPPORT_PHONE: z.preprocess(
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
       z.string().trim().max(40).optional(),
