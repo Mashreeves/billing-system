@@ -155,8 +155,14 @@ const envSchema = z
     STK_PENDING_STALE_MS: z.coerce.number().int().positive().default(120_000),
     STK_PENDING_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
 
-    // Router integration (select "mock" for local dev without hardware, "mikrotik" for RouterOS)
-    ROUTER_DRIVER: z.enum(['mock', 'mikrotik']).default('mock'),
+    // Router integration ("mock" for dev, "mikrotik" for RouterOS API, "radius" for FreeRADIUS + RFC 5176 CoA/PoD)
+    ROUTER_DRIVER: z.enum(['mock', 'mikrotik', 'radius']).default('mock'),
+    RADIUS_DEFAULT_NAS_IP: optionalNonEmptyString,
+    RADIUS_DEFAULT_SECRET: optionalNonEmptyString,
+    RADIUS_COA_PORT: z.coerce.number().int().min(1).max(65535).default(3799),
+    RADIUS_COA_TIMEOUT_MS: z.coerce.number().int().min(200).max(30_000).default(4000),
+    RADIUS_COA_RETRIES: z.coerce.number().int().min(0).max(4).default(2),
+    RADIUS_INTERIM_INTERVAL_SECONDS: z.coerce.number().int().min(30).max(3600).default(180),
     MIKROTIK_HOST: optionalNonEmptyString,
     MIKROTIK_PORT: z.coerce.number().int().min(1).max(65535).default(8728),
     MIKROTIK_USER: optionalNonEmptyString,
@@ -448,6 +454,14 @@ export function loadConfig(rawEnv = process.env) {
       dropTrackedConnections: env.MIKROTIK_DROP_TRACKED_CONNECTIONS,
       reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
       syncIntervalMs: env.ROUTER_SYNC_INTERVAL_MS,
+    }),
+    radius: Object.freeze({
+      defaultNasIp: env.RADIUS_DEFAULT_NAS_IP ?? '',
+      defaultSecret: env.RADIUS_DEFAULT_SECRET ?? '',
+      coaPort: env.RADIUS_COA_PORT,
+      coaTimeoutMs: env.RADIUS_COA_TIMEOUT_MS,
+      coaRetries: env.RADIUS_COA_RETRIES,
+      interimIntervalSeconds: env.RADIUS_INTERIM_INTERVAL_SECONDS,
     }),
     tether: Object.freeze({
       policy: env.TETHER_POLICY,

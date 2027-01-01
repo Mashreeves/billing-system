@@ -15,6 +15,7 @@ import {
 } from '../middleware/auth.js';
 import { billingService } from './billing.service.js';
 import { createMikrotikRouter } from './drivers/mikrotik.router.js';
+import { createRadiusRouter } from './drivers/radius.router.js';
 import { mpesaService } from './mpesa.js';
 import { routerService } from './router.js';
 import { sessionService } from './session.service.js';
@@ -774,6 +775,30 @@ export function createAdminService({
     }
   }
 
+  async function syncRouterToFreeRadiusNas(record, plainRadiusSecret) {
+    if (!prismaClient?.radNas?.upsert || !record?.host || !plainRadiusSecret) return;
+    await prismaClient.radNas
+      .upsert({
+        where: { nasname: record.host },
+        update: {
+          shortname: (record.nasIdentifier || record.name).slice(0, 32),
+          secret: plainRadiusSecret.slice(0, 60),
+          description: `Router ${record.name}${record.siteId ? ` (${record.siteId})` : ''}`.slice(0, 200),
+        },
+        create: {
+          nasname: record.host,
+          shortname: (record.nasIdentifier || record.name).slice(0, 32),
+          type: 'other',
+          ports: record.port && record.port !== 8728 && record.port !== 8729 ? record.port : 3799,
+          secret: plainRadiusSecret.slice(0, 60),
+          description: `Router ${record.name}${record.siteId ? ` (${record.siteId})` : ''}`.slice(0, 200),
+        },
+      })
+      .catch((err) => {
+        log.warn({ err: err.message, routerId: record.id }, 'Failed to sync Router into FreeRADIUS nas table');
+      });
+  }
+
   async function listRouters() {
     await ensureDefaultMockRouter();
 
@@ -838,6 +863,10 @@ export function createAdminService({
       },
     });
 
+    if (data.radiusSecret) {
+      await syncRouterToFreeRadiusNas(created, data.radiusSecret);
+    }
+
     await recordAudit({
       admin,
       adminId,
@@ -899,6 +928,15 @@ export function createAdminService({
       data: updateData,
     });
 
+    if (updated.driver === 'radius' || data.radiusSecret) {
+      const plainSecret =
+        data.radiusSecret ||
+        (updated.radiusSecret ? decryptSecret(updated.radiusSecret, encryptionKey) : '');
+      if (plainSecret) {
+        await syncRouterToFreeRadiusNas(updated, plainSecret);
+      }
+    }
+
     await recordAudit({
       admin,
       adminId,
@@ -943,6 +981,32 @@ export function createAdminService({
         activeUsersCount: live.activeUsersCount ?? 0,
         profilesCount: live.profilesCount ?? 0,
         error: null,
+      };
+    } else if (record.driver === 'radius') {
+      const encryptionKey =
+        config.security?.encryptionKey || (config.isProd ? '' : authConfig?.jwtSecret);
+      const plainSecret = record.radiusSecret
+        ? decryptSecret(record.radiusSecret, encryptionKey)
+        : config.radius?.defaultSecret || '';
+      const radDriver = createRadiusRouter({
+        prismaClient,
+        nasIp: record.host,
+        coaPort: record.port && record.port !== 8728 && record.port !== 8729 ? record.port : 3799,
+        radiusSecret: plainSecret,
+        nasIdentifier: record.nasIdentifier || record.name,
+        log,
+      });
+      const live = await radDriver.getStatus();
+      const hasSecret = Boolean(plainSecret);
+      testResult = {
+        connected: Boolean(live.connected && hasSecret),
+        status: live.connected && hasSecret ? 'ONLINE' : 'OFFLINE',
+        driver: 'radius',
+        identity: live.identity || record.nasIdentifier || record.host,
+        latencyMs: live.latencyMs ?? Date.now() - startedAt,
+        activeUsersCount: live.activeUsersCount ?? 0,
+        profilesCount: live.profilesCount ?? 0,
+        error: hasSecret ? null : 'Missing RADIUS shared secret on this router',
       };
     } else {
       try {

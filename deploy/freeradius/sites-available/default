@@ -1,0 +1,110 @@
+# =============================================================================
+# FreeRADIUS 3.x Virtual Server (/etc/freeradius/3.0/sites-available/default)
+# =============================================================================
+# Listens ONLY on the WireGuard tunnel IP (10.10.0.1) and localhost (127.0.0.1)
+# so UDP 1812 (auth) and UDP 1813 (accounting) are NEVER exposed on public WAN.
+#
+# Supports:
+#   - MikroTik Hotspot (radius-mac-authentication=yes + CHAP/PAP + accounting)
+#   - CoovaChilli / OpenWrt / UniFi (WISPr-Bandwidth-Max-* + ChilliSpot-Max-Total-Octets)
+#   - Simultaneous-Use device limits, Expiration, and radpostauth audit logging
+
+server default {
+    # Auth on WireGuard interface (10.10.0.1:1812)
+    listen {
+        type = auth
+        ipaddr = 10.10.0.1
+        port = 1812
+        limit {
+            max_pps = 0
+            idle_timeout = 0
+            lifetime = 0
+            max_connections = 0
+        }
+    }
+
+    # Accounting on WireGuard interface (10.10.0.1:1813)
+    listen {
+        type = acct
+        ipaddr = 10.10.0.1
+        port = 1813
+    }
+
+    # Localhost auth listener for `radtest` diagnostics on the VPS
+    listen {
+        type = auth
+        ipaddr = 127.0.0.1
+        port = 1812
+    }
+
+    authorize {
+        filter_username
+        preprocess
+
+        # Normalize Calling-Station-Id / MAC format consistently (AA:BB:CC:DD:EE:FF)
+        if (&Calling-Station-Id && (&Calling-Station-Id =~ /^([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})$/i)) {
+            update request {
+                &Calling-Station-Id := "%{toupper:%{1}:%{2}:%{3}:%{4}:%{5}:%{6}}"
+            }
+        }
+        if (&User-Name && (&User-Name =~ /^([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})[-:]?([0-9a-f]{2})$/i)) {
+            update request {
+                &User-Name := "%{toupper:%{1}:%{2}:%{3}:%{4}:%{5}:%{6}}"
+            }
+        }
+
+        chap
+        mschap
+        sql
+        expiration
+        logintime
+        pap
+    }
+
+    authenticate {
+        Auth-Type PAP {
+            pap
+        }
+        Auth-Type CHAP {
+            chap
+        }
+        Auth-Type MS-CHAP {
+            mschap
+        }
+        # Allows MAC-auth entries provisioned as `Auth-Type := Accept` in radcheck
+        Auth-Type Accept {
+            ok
+        }
+    }
+
+    preacct {
+        preprocess
+        acct_unique
+    }
+
+    accounting {
+        # Persist Start, Interim-Update (every 180s), and Stop packets into PostgreSQL `radacct`
+        sql
+    }
+
+    session {
+        # Enforces Simultaneous-Use := maxDevices against open `radacct` rows
+        sql
+    }
+
+    post-auth {
+        # Scrub plaintext password before logging into `radpostauth`
+        update request {
+            &User-Password := "[REDACTED]"
+        }
+        sql
+
+        Post-Auth-Type REJECT {
+            update request {
+                &User-Password := "[REDACTED]"
+            }
+            attr_filter.access_reject
+            sql
+        }
+    }
+}

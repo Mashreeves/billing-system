@@ -187,7 +187,7 @@ export const createRouterBodySchema = z
     name: z.string().trim().min(2, 'Router name must be at least 2 characters').max(80),
     nasIdentifier: optionalNasIdentifierField,
     siteId: optionalSiteIdField,
-    driver: z.enum(['mock', 'mikrotik']).default('mikrotik'),
+    driver: z.enum(['mock', 'mikrotik', 'radius']).default('mikrotik'),
     host: z
       .string()
       .trim()
@@ -210,7 +210,7 @@ export const updateRouterBodySchema = z
     name: z.string().trim().min(2).max(80).optional(),
     nasIdentifier: optionalNasIdentifierField,
     siteId: optionalSiteIdField,
-    driver: z.enum(['mock', 'mikrotik']).optional(),
+    driver: z.enum(['mock', 'mikrotik', 'radius']).optional(),
     host: z
       .string()
       .trim()

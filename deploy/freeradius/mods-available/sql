@@ -1,0 +1,59 @@
+# =============================================================================
+# FreeRADIUS 3.x PostgreSQL SQL Module (/etc/freeradius/3.0/mods-available/sql)
+# =============================================================================
+# Enable with:
+#   sudo ln -s /etc/freeradius/3.0/mods-available/sql /etc/freeradius/3.0/mods-enabled/sql
+#   sudo chown -R freerad:freerad /etc/freeradius/3.0/mods-available/sql
+#   sudo chmod 640 /etc/freeradius/3.0/mods-available/sql
+#
+# Recommended: create a dedicated least-privilege PostgreSQL role `freeradius`:
+#   GRANT SELECT ON nas, radcheck, radreply, radusergroup, radgroupcheck, radgroupreply TO freeradius;
+#   GRANT SELECT, INSERT, UPDATE ON radacct, radpostauth TO freeradius;
+#   GRANT USAGE, SELECT ON SEQUENCE radacct_radacctid_seq, radpostauth_id_seq TO freeradius;
+
+sql {
+    driver = "rlm_sql_postgresql"
+    dialect = "postgresql"
+
+    # Connect locally to PostgreSQL on the VPS (never expose 5432 publicly)
+    server = "127.0.0.1"
+    port = 5432
+    login = "freeradius"
+    password = "REPLACE_WITH_STRONG_FREERADIUS_DB_PASSWORD"
+    radius_db = "wifi_billing"
+
+    # Standard FreeRADIUS table names created by Prisma migration
+    # 20270101140000_phase3_freeradius_aaa_tables
+    acct_table1 = "radacct"
+    acct_table2 = "radacct"
+    postauth_table = "radpostauth"
+    authcheck_table = "radcheck"
+    groupcheck_table = "radgroupcheck"
+    authreply_table = "radreply"
+    groupreply_table = "radgroupreply"
+    usergroup_table = "radusergroup"
+    client_table = "nas"
+
+    # Dynamically load NAS clients (10.10.0.2, 10.10.0.3, ...) from PostgreSQL `nas`
+    read_clients = yes
+    delete_stale_sessions = yes
+    read_groups = yes
+    read_profiles = yes
+
+    # Connection pool sized for 300-2,000+ concurrent hotspot users (interim updates every 180s)
+    pool {
+        start = 5
+        min = 4
+        max = 32
+        spare = 10
+        uses = 0
+        retry_delay = 30
+        lifetime = 0
+        idle_timeout = 60
+    }
+
+    group_attribute = "SQL-Group"
+
+    # Standard PostgreSQL queries shipped with freeradius-postgresql
+    $INCLUDE ${modconfdir}/${.:name}/main/${dialect}/queries.conf
+}

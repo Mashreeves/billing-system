@@ -575,3 +575,131 @@ model SmsNotification {
   @@index([createdAt])
   @@map("sms_notifications")
 }
+
+// =============================================================================
+// Phase 3: Standard FreeRADIUS 3.x PostgreSQL AAA & Accounting Tables
+// Used when ROUTER_DRIVER=radius (multi-vendor: MikroTik, CoovaChilli, OpenWrt, UniFi).
+// Table & column names match FreeRADIUS rlm_sql_postgresql schema verbatim.
+// =============================================================================
+
+model RadNas {
+  id          Int     @id @default(autoincrement())
+  nasname     String  @unique @db.VarChar(128) // WireGuard / NAS IP (e.g. 10.10.0.2)
+  shortname   String? @db.VarChar(32)
+  type        String  @default("other") @db.VarChar(30)
+  ports       Int?
+  secret      String  @db.VarChar(60)
+  server      String? @db.VarChar(64)
+  community   String? @db.VarChar(50)
+  description String? @db.VarChar(200)
+
+  @@map("nas")
+}
+
+model RadCheck {
+  id        Int    @id @default(autoincrement())
+  username  String @default("") @db.VarChar(64)
+  attribute String @default("") @db.VarChar(64)
+  op        String @default("==") @db.VarChar(2)
+  value     String @default("") @db.VarChar(253)
+
+  @@index([username, attribute])
+  @@map("radcheck")
+}
+
+model RadReply {
+  id        Int    @id @default(autoincrement())
+  username  String @default("") @db.VarChar(64)
+  attribute String @default("") @db.VarChar(64)
+  op        String @default("=") @db.VarChar(2)
+  value     String @default("") @db.VarChar(253)
+
+  @@index([username, attribute])
+  @@map("radreply")
+}
+
+model RadUserGroup {
+  id        Int    @id @default(autoincrement())
+  username  String @default("") @db.VarChar(64)
+  groupname String @default("") @db.VarChar(64)
+  priority  Int    @default(1)
+
+  @@index([username])
+  @@map("radusergroup")
+}
+
+model RadGroupCheck {
+  id        Int    @id @default(autoincrement())
+  groupname String @default("") @db.VarChar(64)
+  attribute String @default("") @db.VarChar(64)
+  op        String @default("==") @db.VarChar(2)
+  value     String @default("") @db.VarChar(253)
+
+  @@index([groupname, attribute])
+  @@map("radgroupcheck")
+}
+
+model RadGroupReply {
+  id        Int    @id @default(autoincrement())
+  groupname String @default("") @db.VarChar(64)
+  attribute String @default("") @db.VarChar(64)
+  op        String @default("=") @db.VarChar(2)
+  value     String @default("") @db.VarChar(253)
+
+  @@index([groupname, attribute])
+  @@map("radgroupreply")
+}
+
+model RadAcct {
+  radacctid           BigInt    @id @default(autoincrement())
+  acctsessionid       String    @db.VarChar(64)
+  acctuniqueid        String    @unique @db.VarChar(32)
+  username            String?   @db.VarChar(64)
+  realm               String?   @db.VarChar(64)
+  nasipaddress        String    @db.VarChar(45)
+  nasportid           String?   @db.VarChar(32)
+  nasporttype         String?   @db.VarChar(32)
+  acctstarttime       DateTime?
+  acctupdatetime      DateTime?
+  acctstoptime        DateTime?
+  acctinterval        BigInt?
+  acctsessiontime     BigInt?
+  acctauthentic       String?   @db.VarChar(32)
+  connectinfo_start   String?   @db.VarChar(128)
+  connectinfo_stop    String?   @db.VarChar(128)
+  acctinputoctets     BigInt?
+  acctoutputoctets    BigInt?
+  calledstationid     String?   @db.VarChar(50)
+  callingstationid    String?   @db.VarChar(50)
+  acctterminatecause  String?   @db.VarChar(32)
+  servicetype         String?   @db.VarChar(32)
+  framedprotocol      String?   @db.VarChar(32)
+  framedipaddress     String?   @db.VarChar(45)
+  framedipv6address   String?   @db.VarChar(45)
+  framedipv6prefix    String?   @db.VarChar(45)
+  framedinterfaceid   String?   @db.VarChar(44)
+  delegatedipv6prefix String?   @db.VarChar(45)
+  class               String?   @db.VarChar(64)
+
+  @@index([username])
+  @@index([acctsessionid])
+  @@index([acctstoptime])
+  @@index([nasipaddress])
+  @@index([callingstationid, acctstoptime])
+  @@index([acctstarttime])
+  @@map("radacct")
+}
+
+model RadPostAuth {
+  id               BigInt   @id @default(autoincrement())
+  username         String   @db.VarChar(64)
+  pass             String?  @db.VarChar(64)
+  reply            String?  @db.VarChar(32)
+  calledstationid  String?  @db.VarChar(50)
+  callingstationid String?  @db.VarChar(50)
+  authdate         DateTime @default(now())
+
+  @@index([username])
+  @@index([authdate])
+  @@map("radpostauth")
+}

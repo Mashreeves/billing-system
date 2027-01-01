@@ -5,14 +5,17 @@ import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { createMikrotikRouter } from './drivers/mikrotik.router.js';
 import { createMockRouter } from './drivers/mock.router.js';
+import { createRadiusRouter } from './drivers/radius.router.js';
 
 /**
- * Router service factory selected by ROUTER_DRIVER ("mock" | "mikrotik").
- * Keeps all business logic decoupled from hardware-specific RouterOS commands.
+ * Router service factory selected by ROUTER_DRIVER ("mock" | "mikrotik" | "radius").
+ * Keeps all business logic decoupled from vendor-specific router/NAS protocols.
  */
 export function createRouterService({
   driver = config.routerDriver,
   routerConfig = config.router,
+  radiusConfig = config.radius,
+  prismaClient = prisma,
   log = logger,
 } = {}) {
   if (driver === 'mock') {
@@ -23,7 +26,13 @@ export function createRouterService({
     return createMikrotikRouter({ routerConfig, log });
   }
 
-  throw new Error(`Unsupported ROUTER_DRIVER: "${driver}". Expected "mock" or "mikrotik".`);
+  if (driver === 'radius') {
+    return createRadiusRouter({ prismaClient, radiusConfig, log });
+  }
+
+  throw new Error(
+    `Unsupported ROUTER_DRIVER: "${driver}". Expected "mock", "mikrotik", or "radius".`,
+  );
 }
 
 export const routerService = createRouterService();
@@ -32,6 +41,9 @@ function buildRouterFingerprint(record) {
   const passwordDigest = record.password
     ? crypto.createHash('sha256').update(String(record.password)).digest('hex').slice(0, 16)
     : 'none';
+  const radiusSecretDigest = record.radiusSecret
+    ? crypto.createHash('sha256').update(String(record.radiusSecret)).digest('hex').slice(0, 16)
+    : 'none';
   return [
     record.id,
     record.driver,
@@ -39,6 +51,8 @@ function buildRouterFingerprint(record) {
     record.port,
     record.username || '',
     passwordDigest,
+    radiusSecretDigest,
+    record.nasIdentifier || '',
     record.useTls ? 'tls' : 'plain',
     record.hotspotServer || 'all',
   ].join('|');
@@ -46,16 +60,18 @@ function buildRouterFingerprint(record) {
 
 /**
  * Multi-router driver registry backed by PostgreSQL Router records with AES-256-GCM
- * encrypted credentials. Reuses pooled RouterOS connections per router and falls back
- * transparently to the default configured driver when no routerId is bound.
+ * encrypted credentials. Supports mixed fleets (mock, mikrotik API, and FreeRADIUS + CoA)
+ * and falls back transparently to the default configured driver when no routerId is bound.
  */
 export function createRouterManager({
   prismaClient = prisma,
   defaultRouter = routerService,
   routerDefaults = config.router,
+  radiusDefaults = config.radius,
   encryptionKey = config.security?.encryptionKey || (config.isProd ? '' : config.auth?.jwtSecret),
   createMikrotik = createMikrotikRouter,
   createMock = createMockRouter,
+  createRadius = createRadiusRouter,
   log = logger,
 } = {}) {
   const cache = new Map(); // routerId -> { fingerprint, driver }
@@ -85,6 +101,28 @@ export function createRouterManager({
 
     if (cached?.driver?.close) {
       cached.driver.close().catch(() => {});
+    }
+
+    if (record.driver === 'radius') {
+      const plainRadiusSecret = record.radiusSecret
+        ? decryptSecret(record.radiusSecret, encryptionKey)
+        : radiusDefaults?.defaultSecret || '';
+      const coaPort =
+        record.port && record.port !== 8728 && record.port !== 8729
+          ? Number(record.port)
+          : radiusDefaults?.coaPort || 3799;
+
+      const instance = createRadius({
+        prismaClient,
+        radiusConfig: radiusDefaults,
+        nasIp: record.host,
+        coaPort,
+        radiusSecret: plainRadiusSecret,
+        nasIdentifier: record.nasIdentifier || record.name,
+        log,
+      });
+      cache.set(record.id, { fingerprint: fp, driver: instance });
+      return instance;
     }
 
     const plainPassword = record.password
