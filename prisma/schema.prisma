@@ -205,8 +205,11 @@ model Session {
   routerUserId      String?       @map("router_user_id") // MikroTik internal .id (e.g. "*1A")
   durationMinutes   Int           @map("duration_minutes") // Snapshot of Package.durationMinutes
   status            SessionStatus @default(PROVISIONING)
-  isOnline          Boolean       @default(false) @map("is_online")
-  lastSeenAt        DateTime?     @map("last_seen_at")
+  isOnline             Boolean       @default(false) @map("is_online")
+  lastSeenAt           DateTime?     @map("last_seen_at")
+  bytesIn              BigInt?       @map("bytes_in") // Cumulative client upload bytes (MikroTik bytes-in)
+  bytesOut             BigInt?       @map("bytes_out") // Cumulative client download bytes (MikroTik bytes-out)
+  acctSessionTime      Int?          @map("acct_session_time") // Total active session duration in seconds
   startsAt             DateTime?     @map("starts_at")
   expiresAt            DateTime?     @map("expires_at")
   endedAt              DateTime?     @map("ended_at")

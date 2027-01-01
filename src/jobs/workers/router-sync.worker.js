@@ -8,6 +8,7 @@ import {
   logRedisErrorThrottled,
   setSessionPresenceSnapshot,
 } from '../../lib/redis.js';
+import { parseRouterOsUptimeSeconds } from '../../services/drivers/mikrotik.router.js';
 import { routerManager, routerService } from '../../services/router.js';
 import {
   createSessionService,
@@ -22,15 +23,24 @@ function isManagedBillingUsername(username, comment = '') {
   return name.startsWith('wf_') || name.startsWith('wv_') || note.startsWith('session:');
 }
 
+function toSafeNonNegInt(value) {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.floor(num);
+}
+
 /**
  * Repeatable router presence sync & orphan sweep processor ("router-sync").
  *
  * 1. Polls active hotspot entries from every active router driver and reconciles
- *    presence onto Session rows (`lastSeenAt`, `isOnline`) plus a lightweight Redis
- *    presence cache (`presence:sessions`).
+ *    presence + byte/uptime accounting onto Session rows using O(1) batched updates
+ *    (a single parameterized `UPDATE sessions ... FROM unnest(...)` for online rows
+ *    and a single `updateMany` for newly-offline rows — zero N+1 write loops), plus
+ *    a rich Redis presence cache (`presence:sessions`) read directly by /api/admin/online.
  * 2. Safety net (Stage C): automatically expires ACTIVE sessions whose time has
  *    elapsed past `EXPIRY_GRACE_SECONDS` OR whose router byte usage reached their
- *    package `dataLimitMb`, disconnecting active sessions + tracked connections.
+ *    package `dataLimitMb`, disconnecting active sessions + tracked connections and
+ *    persisting final byte/uptime counters.
  * 3. Safety net (Stage C): sweeps any billing-managed router user (`wf_*` / `wv_*`
  *    or `comment` starting with `session:`) that no longer has an ACTIVE session
  *    in PostgreSQL (strictly idempotent; never touches static/operator users).
@@ -161,6 +171,7 @@ export function createRouterSyncProcessor({
         package: { select: { id: true, code: true, name: true, dataLimitMb: true } },
         customer: { select: { id: true, phone: true } },
         transaction: { select: { id: true, phone: true } },
+        router: { select: { id: true, name: true, host: true } },
       },
     });
 
@@ -172,13 +183,51 @@ export function createRouterSyncProcessor({
     const liveActiveUsernames = new Set();
     const handledExpiredUsernames = new Set();
     const onlinePresenceList = [];
+    const onlineBatchUpdates = [];
+    const offlineBatchIds = [];
+
+    const defaultRouterMeta = {
+      id: null,
+      name: router?.driverName === 'mock' ? 'Local Mock Router' : 'Default Router',
+      host: null,
+    };
 
     for (const session of activeSessions) {
+      const matched =
+        (session.routerUsername && activeByUser.get(session.routerUsername)) ||
+        (session.macAddress && activeByMac.get(session.macAddress)) ||
+        null;
+      const routerUser = session.routerUsername ? userRecordByName.get(session.routerUsername) : null;
+
+      const bytesIn = Math.max(
+        toSafeNonNegInt(session.bytesIn),
+        toSafeNonNegInt(matched?.bytesIn),
+        toSafeNonNegInt(routerUser?.bytesIn),
+      );
+      const bytesOut = Math.max(
+        toSafeNonNegInt(session.bytesOut),
+        toSafeNonNegInt(matched?.bytesOut),
+        toSafeNonNegInt(routerUser?.bytesOut),
+      );
+      const parsedUptime = parseRouterOsUptimeSeconds(matched?.uptime);
+      const elapsedFromStart = session.startsAt
+        ? Math.max(0, Math.floor((now.getTime() - new Date(session.startsAt).getTime()) / 1000))
+        : 0;
+      const acctSessionTime = Math.max(
+        toSafeNonNegInt(session.acctSessionTime),
+        parsedUptime ?? 0,
+        matched ? elapsedFromStart : 0,
+      );
+
       // Safety net 1: Time expiry (respecting EXPIRY_GRACE_SECONDS)
       if (session.expiresAt && new Date(session.expiresAt).getTime() + graceMs <= now.getTime()) {
         if (resolvedSessions?.expireSession) {
           const res = await resolvedSessions
-            .expireSession(session, { reason: 'TIME_EXPIRED', now })
+            .expireSession(session, {
+              reason: 'TIME_EXPIRED',
+              now,
+              accounting: { bytesIn, bytesOut, acctSessionTime },
+            })
             .catch((err) => {
               log.warn({ err: err.message, sessionId: session.id }, 'router-sync failed to expire elapsed session');
               return null;
@@ -193,22 +242,22 @@ export function createRouterSyncProcessor({
         continue;
       }
 
-      const matched =
-        (session.routerUsername && activeByUser.get(session.routerUsername)) ||
-        (session.macAddress && activeByMac.get(session.macAddress)) ||
-        null;
-      const routerUser = session.routerUsername ? userRecordByName.get(session.routerUsername) : null;
-
       // Safety net 2: Data cap exhaustion (bytesIn + bytesOut >= dataLimitMb * 1024 * 1024)
       const dataLimitMb = Number(session.package?.dataLimitMb || 0);
       if (dataLimitMb > 0) {
         const limitBytes = dataLimitMb * 1024 * 1024;
-        const activeBytes = matched ? Number(matched.bytesIn || 0) + Number(matched.bytesOut || 0) : 0;
-        const userBytes = routerUser ? Number(routerUser.bytesIn || 0) + Number(routerUser.bytesOut || 0) : 0;
+        const activeBytes = matched ? toSafeNonNegInt(matched.bytesIn) + toSafeNonNegInt(matched.bytesOut) : 0;
+        const userBytes = routerUser
+          ? toSafeNonNegInt(routerUser.bytesIn) + toSafeNonNegInt(routerUser.bytesOut)
+          : 0;
         if (Math.max(activeBytes, userBytes) >= limitBytes) {
           if (resolvedSessions?.expireSession) {
             const res = await resolvedSessions
-              .expireSession(session, { reason: 'DATA_EXHAUSTED', now })
+              .expireSession(session, {
+                reason: 'DATA_EXHAUSTED',
+                now,
+                accounting: { bytesIn, bytesOut, acctSessionTime },
+              })
               .catch((err) => {
                 log.warn(
                   { err: err.message, sessionId: session.id },
@@ -231,28 +280,40 @@ export function createRouterSyncProcessor({
         liveActiveUsernames.add(session.routerUsername);
       }
 
+      const routerMeta = session.router || defaultRouterMeta;
+      const pkgMeta = session.package
+        ? { id: session.package.id, code: session.package.code, name: session.package.name }
+        : null;
+
       if (matched) {
         onlineCount += 1;
+        const effectiveIp = matched.address || session.ipAddress || null;
         onlinePresenceList.push({
           sessionId: session.id,
+          transactionId: session.transactionId || null,
+          routerId: session.routerId || null,
+          router: routerMeta,
+          customerId: session.customer?.id || session.customerId || null,
+          phone: session.customer?.phone || session.transaction?.phone || null,
           macAddress: session.macAddress,
-          ipAddress: matched.address || session.ipAddress || null,
+          ipAddress: effectiveIp,
           routerUsername: session.routerUsername,
+          package: pkgMeta,
+          startsAt: session.startsAt ? new Date(session.startsAt).toISOString() : null,
+          expiresAt: session.expiresAt ? new Date(session.expiresAt).toISOString() : null,
           lastSeenAt: now.toISOString(),
           uptime: matched.uptime ?? null,
-          bytesIn: matched.bytesIn ?? 0,
-          bytesOut: matched.bytesOut ?? 0,
+          acctSessionTime,
+          bytesIn,
+          bytesOut,
         });
 
-        await prismaClient.session.update({
-          where: { id: session.id },
-          data: {
-            isOnline: true,
-            lastSeenAt: now,
-            ...(matched.address && matched.address !== session.ipAddress
-              ? { ipAddress: matched.address }
-              : {}),
-          },
+        onlineBatchUpdates.push({
+          id: session.id,
+          ipAddress: effectiveIp,
+          bytesIn,
+          bytesOut,
+          acctSessionTime,
         });
         markedOnlineCount += 1;
       } else {
@@ -262,18 +323,73 @@ export function createRouterSyncProcessor({
           onlineCount += 1;
           onlinePresenceList.push({
             sessionId: session.id,
+            transactionId: session.transactionId || null,
+            routerId: session.routerId || null,
+            router: routerMeta,
+            customerId: session.customer?.id || session.customerId || null,
+            phone: session.customer?.phone || session.transaction?.phone || null,
             macAddress: session.macAddress,
             ipAddress: session.ipAddress || null,
             routerUsername: session.routerUsername,
+            package: pkgMeta,
+            startsAt: session.startsAt ? new Date(session.startsAt).toISOString() : null,
+            expiresAt: session.expiresAt ? new Date(session.expiresAt).toISOString() : null,
             lastSeenAt: new Date(lastSeenMs).toISOString(),
+            acctSessionTime,
+            bytesIn,
+            bytesOut,
           });
         } else if (session.isOnline) {
-          await prismaClient.session.update({
-            where: { id: session.id },
-            data: { isOnline: false },
-          });
+          offlineBatchIds.push(session.id);
           markedOfflineCount += 1;
         }
+      }
+    }
+
+    // Batched O(1) DB persistence for online sessions (eliminates N+1 update storm at 300-2,000+ users)
+    if (onlineBatchUpdates.length > 0) {
+      if (typeof prismaClient.$executeRaw === 'function') {
+        const ids = onlineBatchUpdates.map((u) => u.id);
+        const ips = onlineBatchUpdates.map((u) => u.ipAddress);
+        const bytesInArr = onlineBatchUpdates.map((u) => BigInt(u.bytesIn));
+        const bytesOutArr = onlineBatchUpdates.map((u) => BigInt(u.bytesOut));
+        const acctTimeArr = onlineBatchUpdates.map((u) => u.acctSessionTime);
+
+        await prismaClient.$executeRaw`
+          UPDATE sessions AS s
+          SET
+            is_online = TRUE,
+            last_seen_at = ${now},
+            ip_address = COALESCE(v.ip_address, s.ip_address),
+            bytes_in = GREATEST(COALESCE(s.bytes_in, 0), v.bytes_in),
+            bytes_out = GREATEST(COALESCE(s.bytes_out, 0), v.bytes_out),
+            acct_session_time = GREATEST(COALESCE(s.acct_session_time, 0), v.acct_session_time),
+            updated_at = ${now}
+          FROM unnest(
+            ${ids}::text[],
+            ${ips}::text[],
+            ${bytesInArr}::bigint[],
+            ${bytesOutArr}::bigint[],
+            ${acctTimeArr}::integer[]
+          ) AS v(id, ip_address, bytes_in, bytes_out, acct_session_time)
+          WHERE s.id = v.id
+            AND s.status = 'ACTIVE'
+        `;
+      } else if (typeof prismaClient.session?.updateMany === 'function') {
+        await prismaClient.session.updateMany({
+          where: { id: { in: onlineBatchUpdates.map((u) => u.id) }, status: 'ACTIVE' },
+          data: { isOnline: true, lastSeenAt: now },
+        });
+      }
+    }
+
+    // Batched O(1) DB persistence for sessions transitioning online -> offline
+    if (offlineBatchIds.length > 0) {
+      if (typeof prismaClient.session?.updateMany === 'function') {
+        await prismaClient.session.updateMany({
+          where: { id: { in: offlineBatchIds }, status: 'ACTIVE' },
+          data: { isOnline: false },
+        });
       }
     }
 
@@ -331,7 +447,7 @@ export function createRouterSyncProcessor({
       }
     }
 
-    // Best-effort lightweight presence cache in Redis (never fails sync if Redis is offline).
+    // Best-effort rich presence snapshot in Redis (read directly by /api/admin/online).
     if (typeof presenceStore === 'function') {
       await presenceStore(
         {

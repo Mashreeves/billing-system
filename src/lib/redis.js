@@ -142,4 +142,29 @@ export async function getSessionPresenceSnapshot() {
   return cacheGetJson(PRESENCE_SNAPSHOT_KEY);
 }
 
+/**
+ * Evict a single disconnected/expired session from the Redis presence snapshot
+ * immediately so /api/admin/online never displays a stale revoked user between syncs.
+ */
+export async function removeSessionFromPresenceSnapshot(sessionId) {
+  if (!sessionId || redis.status !== 'ready') return false;
+  try {
+    const snap = await getSessionPresenceSnapshot();
+    if (!snap || !Array.isArray(snap.sessions)) return false;
+    const filtered = snap.sessions.filter((s) => s && s.sessionId !== sessionId);
+    if (filtered.length === snap.sessions.length) return false;
+    const ttl = await redis.ttl(PRESENCE_SNAPSHOT_KEY).catch(() => 180);
+    return await setSessionPresenceSnapshot(
+      {
+        ...snap,
+        onlineCount: filtered.length,
+        sessions: filtered,
+      },
+      ttl > 5 ? ttl : 180,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export default redis;

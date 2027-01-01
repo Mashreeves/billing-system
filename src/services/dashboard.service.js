@@ -13,7 +13,9 @@ import { prisma } from '../lib/prisma.js';
 import {
   cacheGetJson,
   cacheSetJson,
+  getSessionPresenceSnapshot,
   invalidateDashboardCache,
+  removeSessionFromPresenceSnapshot,
 } from '../lib/redis.js';
 import { createAuthorizeSessionProcessor } from '../jobs/authorize-session.js';
 import { jobQueues } from '../jobs/queues.js';
@@ -147,6 +149,8 @@ export function createDashboardService({
   realtime = realtimeEvents,
   cacheGet = cacheGetJson,
   cacheSet = cacheSetJson,
+  presenceGet = getSessionPresenceSnapshot,
+  presenceRemove = removeSessionFromPresenceSnapshot,
   invalidateCache = invalidateDashboardCache,
   onlineWindowSeconds = config.dashboard?.onlinePresenceWindowSeconds ?? 90,
   cacheTtlSeconds = config.dashboard?.cacheTtlSeconds ?? 8,
@@ -1063,12 +1067,93 @@ export function createDashboardService({
 
   /**
    * Live Online Now table: ACTIVE unexpired sessions seen on router within last 90 seconds.
+   * Reads the Redis `presence:sessions` snapshot written by router-sync first (O(1) memory filter,
+   * zero DB load on hit) and falls back cleanly to PostgreSQL on cache miss or stale snapshot.
    */
   async function listOnlineNow({ routerId = null, search = '', page = 1, limit = 20, now = new Date() } = {}) {
     const nowMs = now.getTime();
-    const onlineCutoff = new Date(nowMs - onlineWindowMs);
+    const onlineCutoffMs = nowMs - onlineWindowMs;
+    const onlineCutoff = new Date(onlineCutoffMs);
     const trimmed = String(search || '').trim();
     const normalizedPhone = trimmed ? normalizeKenyanPhone(trimmed) : null;
+    const defaultRouterLabel = {
+      id: null,
+      name: router.driverName === 'mock' ? 'Local Mock Router' : 'Default Router',
+    };
+
+    // Fast path: read fresh Redis presence snapshot written by router-sync
+    if (typeof presenceGet === 'function') {
+      const snap = await presenceGet().catch(() => null);
+      const snapUpdatedMs = snap?.updatedAt ? new Date(snap.updatedAt).getTime() : 0;
+      const isFreshSnapshot =
+        Boolean(snap && Array.isArray(snap.sessions)) &&
+        Number.isFinite(snapUpdatedMs) &&
+        nowMs - snapUpdatedMs <= onlineWindowMs &&
+        (snap.sessions.length === 0 || Object.prototype.hasOwnProperty.call(snap.sessions[0], 'router'));
+
+      if (isFreshSnapshot) {
+        const needle = trimmed.toLowerCase();
+        const phoneNeedle = normalizedPhone ? normalizedPhone.toLowerCase() : '';
+        const filtered = snap.sessions
+          .filter((s) => {
+            if (!s) return false;
+            if (routerId && s.routerId !== routerId) return false;
+            const lastSeenMs = s.lastSeenAt ? new Date(s.lastSeenAt).getTime() : 0;
+            if (!lastSeenMs || lastSeenMs < onlineCutoffMs) return false;
+            if (s.expiresAt && new Date(s.expiresAt).getTime() <= nowMs) return false;
+            if (needle) {
+              const fields = [s.macAddress, s.ipAddress, s.routerUsername, s.phone]
+                .filter(Boolean)
+                .map((v) => String(v).toLowerCase());
+              const matches = fields.some(
+                (v) => v.includes(needle) || (phoneNeedle && v.includes(phoneNeedle)),
+              );
+              if (!matches) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            const diff = new Date(b.lastSeenAt || 0).getTime() - new Date(a.lastSeenAt || 0).getTime();
+            if (diff !== 0) return diff;
+            return new Date(b.startsAt || 0).getTime() - new Date(a.startsAt || 0).getTime();
+          });
+
+        const total = filtered.length;
+        const skip = (page - 1) * limit;
+        const slice = filtered.slice(skip, skip + limit);
+        const items = slice.map((s) => ({
+          sessionId: s.sessionId,
+          transactionId: s.transactionId || null,
+          phone: s.phone || null,
+          customerId: s.customerId || null,
+          macAddress: s.macAddress,
+          ipAddress: s.ipAddress || null,
+          routerUsername: s.routerUsername,
+          package: s.package || null,
+          router: s.router || defaultRouterLabel,
+          startsAt: s.startsAt || null,
+          expiresAt: s.expiresAt || null,
+          lastSeenAt: s.lastSeenAt || null,
+          bytesIn: s.bytesIn != null ? Number(s.bytesIn) : null,
+          bytesOut: s.bytesOut != null ? Number(s.bytesOut) : null,
+          acctSessionTime: s.acctSessionTime != null ? Number(s.acctSessionTime) : null,
+          remainingSeconds: s.expiresAt
+            ? Math.max(0, Math.floor((new Date(s.expiresAt).getTime() - nowMs) / 1000))
+            : null,
+        }));
+
+        return {
+          items,
+          source: 'redis',
+          pagination: {
+            page,
+            limit,
+            total,
+            totalPages: Math.ceil(total / limit),
+          },
+        };
+      }
+    }
 
     const where = {
       status: 'ACTIVE',
@@ -1107,6 +1192,9 @@ export function createDashboardService({
           status: true,
           isOnline: true,
           lastSeenAt: true,
+          bytesIn: true,
+          bytesOut: true,
+          acctSessionTime: true,
           startsAt: true,
           expiresAt: true,
           durationMinutes: true,
@@ -1127,10 +1215,13 @@ export function createDashboardService({
       ipAddress: s.ipAddress || null,
       routerUsername: s.routerUsername,
       package: s.package,
-      router: s.router || { id: null, name: router.driverName === 'mock' ? 'Local Mock Router' : 'Default Router' },
+      router: s.router || defaultRouterLabel,
       startsAt: s.startsAt,
       expiresAt: s.expiresAt,
       lastSeenAt: s.lastSeenAt,
+      bytesIn: s.bytesIn != null ? Number(s.bytesIn) : null,
+      bytesOut: s.bytesOut != null ? Number(s.bytesOut) : null,
+      acctSessionTime: s.acctSessionTime != null ? Number(s.acctSessionTime) : null,
       remainingSeconds: s.expiresAt
         ? Math.max(0, Math.floor((new Date(s.expiresAt).getTime() - nowMs) / 1000))
         : null,
@@ -1138,6 +1229,7 @@ export function createDashboardService({
 
     return {
       items,
+      source: 'postgres',
       pagination: {
         page,
         limit,
@@ -1164,6 +1256,10 @@ export function createDashboardService({
         data: { isOnline: false, revokeReason: cleanReason },
       })
       .catch(() => {});
+
+    if (typeof presenceRemove === 'function') {
+      await presenceRemove(sessionId).catch(() => {});
+    }
 
     await writeAuditLog({
       admin,

@@ -109,6 +109,7 @@ export function createRouterManager({
         retryDelayMs: routerDefaults?.retryDelayMs ?? 500,
         poolIdleMs: routerDefaults?.poolIdleMs ?? 60_000,
         hotspotServer: record.hotspotServer || 'all',
+        dropTrackedConnections: routerDefaults?.dropTrackedConnections ?? true,
       },
       log,
     });

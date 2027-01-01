@@ -1,17 +1,113 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { MemoryStore } from 'express-rate-limit';
+import { RedisStore } from 'rate-limit-redis';
 import { config } from '../config/index.js';
 import { normalizeKenyanPhone, normalizeMacAddress } from '../lib/normalizers.js';
+import { redis as defaultRedis } from '../lib/redis.js';
 
 /**
- * Factory for tiered rate limiters (public portal, STK Push per-IP & per-phone, admin auth).
- * When scaling horizontally beyond one Node instance, attach a Redis store here.
+ * Resilient rate-limit store backed by rate-limit-redis using the shared ioredis client.
+ * - Whenever Redis is ready (all dev/staging/prod runs & cluster workers), counters live in Redis
+ *   so limits persist across process restarts and horizontal replicas.
+ * - If Redis is intentionally disconnected (isolated unit tests or brief outages), falls back
+ *   transparently to an in-memory store without breaking requests or losing protection.
  */
-export function createRateLimiter({ windowMs, max, message, keyGenerator }) {
+export function createResilientRedisStore({
+  prefix = 'rl:default:',
+  redisClient = defaultRedis,
+  forceRedis = false,
+} = {}) {
+  const memoryFallback = new MemoryStore();
+  let redisStore = null;
+  let windowMs = 60_000;
+
+  function isRedisReady() {
+    if (!redisClient || typeof redisClient.call !== 'function') return false;
+    return forceRedis || redisClient.status === 'ready';
+  }
+
+  function getRedisStore() {
+    if (!redisStore) {
+      redisStore = new RedisStore({
+        prefix,
+        sendCommand: (...args) => redisClient.call(...args),
+      });
+      if (typeof redisStore.init === 'function') {
+        redisStore.init({ windowMs });
+      }
+    }
+    return redisStore;
+  }
+
+  return {
+    localKeys: true,
+    prefix,
+    init(options) {
+      windowMs = options?.windowMs || windowMs;
+      if (typeof memoryFallback.init === 'function') {
+        memoryFallback.init(options);
+      }
+      if (redisStore && typeof redisStore.init === 'function') {
+        redisStore.init(options);
+      }
+    },
+    async increment(key) {
+      if (isRedisReady()) {
+        try {
+          return await getRedisStore().increment(key);
+        } catch {
+          // Fall back cleanly if Redis disconnects mid-request
+        }
+      }
+      return memoryFallback.increment(key);
+    },
+    async decrement(key) {
+      if (isRedisReady()) {
+        try {
+          return await getRedisStore().decrement(key);
+        } catch {
+          // ignore
+        }
+      }
+      return memoryFallback.decrement(key);
+    },
+    async resetKey(key) {
+      if (isRedisReady()) {
+        try {
+          await getRedisStore().resetKey(key);
+        } catch {
+          // ignore
+        }
+      }
+      return memoryFallback.resetKey(key);
+    },
+    shutdown() {
+      if (typeof memoryFallback.shutdown === 'function') {
+        memoryFallback.shutdown();
+      }
+    },
+  };
+}
+
+/**
+ * Factory for tiered Redis-backed rate limiters (public portal, STK Push per-IP & per-phone,
+ * voucher redemption, recovery, device-switch OTP, M-Pesa callbacks, and admin auth).
+ */
+export function createRateLimiter({
+  windowMs,
+  max,
+  message,
+  keyGenerator,
+  prefix = 'rl:generic:',
+  redisClient = defaultRedis,
+  forceRedis = false,
+}) {
   return rateLimit({
     windowMs,
     limit: max,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    passOnStoreError: true,
+    store: createResilientRedisStore({ prefix, redisClient, forceRedis }),
     ...(keyGenerator ? { keyGenerator } : {}),
     handler(req, res) {
       res.status(429).json({
@@ -26,6 +122,7 @@ export function createRateLimiter({ windowMs, max, message, keyGenerator }) {
 }
 
 export const publicRateLimiter = createRateLimiter({
+  prefix: 'rl:public:',
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.maxRequests,
   message: 'Too many requests from this client, please try again shortly.',
@@ -33,6 +130,7 @@ export const publicRateLimiter = createRateLimiter({
 
 // Independent per-IP limiter on POST /api/payments/stk-push (blocks single-IP flooding).
 export const stkPushIpRateLimiter = createRateLimiter({
+  prefix: 'rl:stk-ip:',
   windowMs: config.rateLimit.paymentIpWindowMs,
   max: config.rateLimit.paymentIpMaxRequests,
   message: 'Too many payment requests from this IP. Please wait a minute before trying again.',
@@ -44,6 +142,7 @@ export const stkPushIpRateLimiter = createRateLimiter({
 // Independent per-phone limiter on POST /api/payments/stk-push (blocks STK prompt bombing
 // against a handset even when requests rotate across multiple IPs).
 export const stkPushPhoneRateLimiter = createRateLimiter({
+  prefix: 'rl:stk-phone:',
   windowMs: config.rateLimit.paymentPhoneWindowMs,
   max: config.rateLimit.paymentPhoneMaxRequests,
   message: 'Too many payment attempts for this phone number. Please wait a minute before trying again.',
@@ -55,6 +154,7 @@ export const stkPushPhoneRateLimiter = createRateLimiter({
 
 // Strict limiter for session reconnect to prevent brute-forcing M-Pesa receipt codes.
 export const paymentRateLimiter = createRateLimiter({
+  prefix: 'rl:payment:',
   windowMs: config.rateLimit.paymentPhoneWindowMs,
   max: config.rateLimit.paymentPhoneMaxRequests,
   message: 'Too many attempts. Please wait a minute before trying again.',
@@ -68,6 +168,7 @@ export const paymentRateLimiter = createRateLimiter({
 
 // Strict limiter on admin login to throttle password brute-forcing per IP + email.
 export const authRateLimiter = createRateLimiter({
+  prefix: 'rl:auth:',
   windowMs: config.rateLimit.authWindowMs,
   max: config.rateLimit.authMaxRequests,
   message: 'Too many login attempts. Please wait before trying again.',
@@ -80,6 +181,7 @@ export const authRateLimiter = createRateLimiter({
 
 // Strict dual rate limiters on POST /api/vouchers/redeem to prevent voucher brute-forcing.
 export const voucherRedeemIpRateLimiter = createRateLimiter({
+  prefix: 'rl:voucher-ip:',
   windowMs: config.rateLimit.voucherWindowMs,
   max: config.rateLimit.voucherMaxRequests,
   message: 'Too many voucher attempts from this network. Please try again later.',
@@ -89,6 +191,7 @@ export const voucherRedeemIpRateLimiter = createRateLimiter({
 });
 
 export const voucherRedeemMacRateLimiter = createRateLimiter({
+  prefix: 'rl:voucher-mac:',
   windowMs: config.rateLimit.voucherWindowMs,
   max: config.rateLimit.voucherMaxRequests,
   message: 'Too many voucher attempts from this device. Please try again later.',
@@ -100,6 +203,7 @@ export const voucherRedeemMacRateLimiter = createRateLimiter({
 
 // Strict rate limiters for "I already paid" recovery lookups (per-IP & per-MAC).
 export const recoveryIpRateLimiter = createRateLimiter({
+  prefix: 'rl:recover-ip:',
   windowMs: config.rateLimit.recoveryWindowMs,
   max: config.rateLimit.recoveryMaxRequests,
   message: 'Too many recovery attempts from this network. Please wait a few minutes.',
@@ -109,6 +213,7 @@ export const recoveryIpRateLimiter = createRateLimiter({
 });
 
 export const recoveryMacRateLimiter = createRateLimiter({
+  prefix: 'rl:recover-mac:',
   windowMs: config.rateLimit.recoveryWindowMs,
   max: config.rateLimit.recoveryMaxRequests,
   message: 'Too many recovery attempts from this device. Please wait a few minutes.',
@@ -120,6 +225,7 @@ export const recoveryMacRateLimiter = createRateLimiter({
 
 // Strict rate limiters for SMS OTP device-switch requests and verifications.
 export const deviceSwitchIpRateLimiter = createRateLimiter({
+  prefix: 'rl:switch-ip:',
   windowMs: config.rateLimit.deviceSwitchWindowMs,
   max: config.rateLimit.deviceSwitchMaxRequests * 2,
   message: 'Too many device-switch attempts from this network. Please wait before trying again.',
@@ -129,6 +235,7 @@ export const deviceSwitchIpRateLimiter = createRateLimiter({
 });
 
 export const deviceSwitchTargetRateLimiter = createRateLimiter({
+  prefix: 'rl:switch-target:',
   windowMs: config.rateLimit.deviceSwitchWindowMs,
   max: config.rateLimit.deviceSwitchMaxRequests,
   message: 'Too many verification attempts. Please wait before requesting or trying another code.',
@@ -143,6 +250,7 @@ export const deviceSwitchTargetRateLimiter = createRateLimiter({
 // High-ceiling flood limiter for M-Pesa callback endpoints (blocks brute-force secret probing
 // without throttling legitimate Safaricom webhook bursts).
 export const mpesaCallbackRateLimiter = createRateLimiter({
+  prefix: 'rl:mpesa-cb:',
   windowMs: config.rateLimit.callbackWindowMs,
   max: config.rateLimit.callbackMaxRequests,
   message: 'Too many callback requests from this IP.',

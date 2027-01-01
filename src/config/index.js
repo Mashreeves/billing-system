@@ -179,6 +179,10 @@ const envSchema = z
     MIKROTIK_RETRY_DELAY_MS: z.coerce.number().int().min(50).max(10_000).default(500),
     MIKROTIK_POOL_IDLE_MS: z.coerce.number().int().min(5_000).max(600_000).default(60_000),
     MIKROTIK_HOTSPOT_SERVER: z.string().trim().min(1).default('all'),
+    MIKROTIK_DROP_TRACKED_CONNECTIONS: z
+      .enum(['true', 'false'])
+      .default('true')
+      .transform((value) => value === 'true'),
     RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(120_000),
     ROUTER_SYNC_INTERVAL_MS: z.coerce.number().int().min(5000).max(300_000).default(30_000),
     DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(60).default(8),
@@ -441,6 +445,7 @@ export function loadConfig(rawEnv = process.env) {
       retryDelayMs: env.MIKROTIK_RETRY_DELAY_MS,
       poolIdleMs: env.MIKROTIK_POOL_IDLE_MS,
       hotspotServer: env.MIKROTIK_HOTSPOT_SERVER,
+      dropTrackedConnections: env.MIKROTIK_DROP_TRACKED_CONNECTIONS,
       reconcileIntervalMs: env.RECONCILE_INTERVAL_MS,
       syncIntervalMs: env.ROUTER_SYNC_INTERVAL_MS,
     }),

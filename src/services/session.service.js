@@ -11,7 +11,10 @@ import { normalizeKenyanPhone } from '../lib/normalizers.js';
 import { signTransactionSocketToken } from '../lib/portalToken.js';
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
-import { invalidateDashboardCache } from '../lib/redis.js';
+import {
+  invalidateDashboardCache,
+  removeSessionFromPresenceSnapshot,
+} from '../lib/redis.js';
 import { extractVoucherLast4, maskVoucherLast4 } from '../lib/voucherCrypto.js';
 import { jobQueues } from '../jobs/queues.js';
 import { realtimeEvents } from '../sockets/index.js';
@@ -123,7 +126,10 @@ export function createSessionService({
    *      (plus `admin:metrics:updated`).
    *   6. Sends optional EN/SW expiry SMS once (non-blocking, switchable in NotificationSettings).
    */
-  async function expireSession(sessionOrId, { reason = 'TIME_EXPIRED', now = new Date() } = {}) {
+  async function expireSession(
+    sessionOrId,
+    { reason = 'TIME_EXPIRED', now = new Date(), accounting = null } = {},
+  ) {
     let session = typeof sessionOrId === 'string' ? null : sessionOrId;
     const sessionId = typeof sessionOrId === 'string' ? sessionOrId : session?.id;
     if (!sessionId) return { expired: false, alreadyEnded: true };
@@ -166,6 +172,31 @@ export function createSessionService({
         ? new Date(session.expiresAt)
         : now;
 
+    // Persist cumulative final byte/uptime counters from router-sync, revokeAccess, or prior DB snapshots.
+    const toNonNeg = (v) => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    };
+    const finalBytesIn = Math.max(
+      toNonNeg(session.bytesIn),
+      toNonNeg(accounting?.bytesIn),
+      toNonNeg(routerResult?.accounting?.bytesIn),
+    );
+    const finalBytesOut = Math.max(
+      toNonNeg(session.bytesOut),
+      toNonNeg(accounting?.bytesOut),
+      toNonNeg(routerResult?.accounting?.bytesOut),
+    );
+    const wallSeconds = session.startsAt
+      ? Math.max(0, Math.floor((endedAt.getTime() - new Date(session.startsAt).getTime()) / 1000))
+      : 0;
+    const finalAcctSessionTime = Math.max(
+      toNonNeg(session.acctSessionTime),
+      toNonNeg(accounting?.acctSessionTime),
+      toNonNeg(routerResult?.accounting?.acctSessionTime),
+      wallSeconds,
+    );
+
     // Atomically transition ACTIVE -> EXPIRED so concurrent workers never double-fire SMS or events.
     let transitioned = true;
     const updateData = {
@@ -176,6 +207,9 @@ export function createSessionService({
       tetherSuspendedUntil: null,
       endedAt,
       endedReason: reason,
+      bytesIn: BigInt(finalBytesIn),
+      bytesOut: BigInt(finalBytesOut),
+      acctSessionTime: finalAcctSessionTime,
     };
 
     if (prismaClient.session?.updateMany) {
@@ -223,6 +257,7 @@ export function createSessionService({
     if (typeof invalidateCache === 'function') {
       await invalidateCache().catch(() => {});
     }
+    await removeSessionFromPresenceSnapshot(session.id).catch(() => {});
 
     realtime.emitSessionExpired(session.transactionId, {
       transactionId: session.transactionId || null,
@@ -423,6 +458,8 @@ export function createSessionService({
         durationMinutes: session.durationMinutes,
         graceSeconds: effectiveGraceSeconds(),
         dataLimitMb: session.package?.dataLimitMb ?? null,
+        downloadSpeedKbps: session.package?.downloadSpeedKbps ?? null,
+        uploadSpeedKbps: session.package?.uploadSpeedKbps ?? null,
         maxDevices: Math.max(1, Number(session.package?.maxDevices ?? 1)),
         comment: `session:${session.id}|tx:${session.transactionId}`,
       });
@@ -1692,6 +1729,7 @@ export function createSessionService({
     if (typeof invalidateCache === 'function') {
       await invalidateCache().catch(() => {});
     }
+    await removeSessionFromPresenceSnapshot(session.id).catch(() => {});
 
     realtime.emitSessionExpired(session.transactionId, {
       transactionId: session.transactionId,

@@ -72,6 +72,8 @@ export function createMockRouter({ log = logger } = {}) {
       durationMinutes,
       graceSeconds = 0,
       dataLimitMb = null,
+      downloadSpeedKbps = null,
+      uploadSpeedKbps = null,
       maxDevices = 1,
       comment = '',
     }) {
@@ -97,6 +99,10 @@ export function createMockRouter({ log = logger } = {}) {
         profileName,
         durationMinutes,
         dataLimitMb,
+        downloadSpeedKbps,
+        uploadSpeedKbps,
+        rateLimit:
+          uploadSpeedKbps && downloadSpeedKbps ? `${uploadSpeedKbps}k/${downloadSpeedKbps}k` : null,
         limitBytesTotal,
         bytesIn: existing?.bytesIn || 0,
         bytesOut: existing?.bytesOut || 0,
@@ -211,9 +217,17 @@ export function createMockRouter({ log = logger } = {}) {
       if (ipAddress) ipsToDrop.add(ipAddress);
 
       let disconnectedActiveCount = 0;
+      let bytesIn = 0;
+      let bytesOut = 0;
+      let acctSessionTime = null;
       if (username && activeByUser.has(username)) {
         const active = activeByUser.get(username);
         if (active?.address) ipsToDrop.add(active.address);
+        bytesIn = Math.max(bytesIn, Number(active?.bytesIn || 0));
+        bytesOut = Math.max(bytesOut, Number(active?.bytesOut || 0));
+        if (active?.startedAtMs) {
+          acctSessionTime = Math.max(0, Math.floor((Date.now() - active.startedAtMs) / 1000));
+        }
         activeByUser.delete(username);
         disconnectedActiveCount += 1;
       }
@@ -221,6 +235,8 @@ export function createMockRouter({ log = logger } = {}) {
         for (const [key, active] of activeByUser.entries()) {
           if (active.macAddress === macAddress) {
             if (active.address) ipsToDrop.add(active.address);
+            bytesIn = Math.max(bytesIn, Number(active?.bytesIn || 0));
+            bytesOut = Math.max(bytesOut, Number(active?.bytesOut || 0));
             activeByUser.delete(key);
             disconnectedActiveCount += 1;
           }
@@ -231,12 +247,16 @@ export function createMockRouter({ log = logger } = {}) {
       if (username && usersByName.has(username)) {
         const user = usersByName.get(username);
         if (user?.ipAddress) ipsToDrop.add(user.ipAddress);
+        bytesIn = Math.max(bytesIn, Number(user?.bytesIn || 0));
+        bytesOut = Math.max(bytesOut, Number(user?.bytesOut || 0));
         usersByName.delete(username);
         removedUser = true;
       } else if (routerUserId) {
         for (const [key, user] of usersByName.entries()) {
           if (user.id === routerUserId) {
             if (user?.ipAddress) ipsToDrop.add(user.ipAddress);
+            bytesIn = Math.max(bytesIn, Number(user?.bytesIn || 0));
+            bytesOut = Math.max(bytesOut, Number(user?.bytesOut || 0));
             usersByName.delete(key);
             removedUser = true;
             break;
@@ -269,6 +289,11 @@ export function createMockRouter({ log = logger } = {}) {
         disconnectedActiveCount,
         removedUser,
         droppedConnectionsCount,
+        accounting: {
+          bytesIn,
+          bytesOut,
+          acctSessionTime,
+        },
       };
     },
 

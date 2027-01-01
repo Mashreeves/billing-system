@@ -299,6 +299,8 @@ export function createPortalApiRouter({
         },
         orderBy: { createdAt: 'desc' },
         include: {
+          customer: { select: { id: true, phone: true } },
+          transaction: { select: { id: true, phone: true } },
           package: {
             select: {
               id: true,
@@ -320,17 +322,9 @@ export function createPortalApiRouter({
 
       const now = new Date();
       if (session.status === 'ACTIVE' && session.expiresAt && new Date(session.expiresAt) <= now) {
-        if (typeof sessionService.expireSession === 'function') {
-          await sessionService.expireSession(session, { reason: 'TIME_EXPIRED', now }).catch(() => {});
-        } else {
-          await prismaClient.session.update({
-            where: { id: session.id },
-            data: {
-              status: 'EXPIRED',
-              endedAt: session.expiresAt,
-            },
-          });
-        }
+        // Always delegate expiry through sessionService.expireSession so router disconnect,
+        // voucher expiry, final byte accounting, Socket.IO events, and expiry SMS run consistently.
+        await sessionService.expireSession(session, { reason: 'TIME_EXPIRED', now });
         return res.status(200).json({ data: null });
       }
 

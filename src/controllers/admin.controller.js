@@ -26,7 +26,7 @@ export function createAdminController(
   } = {},
 ) {
   const login = asyncHandler(async (req, res) => {
-    const result = await adminService.login(req.body);
+    const result = await adminService.login(req.body, { ipAddress: cleanRequestIp(req) });
     const csrfToken = generateCsrfToken();
 
     setAdminAuthCookies(req, res, {

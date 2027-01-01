@@ -182,6 +182,8 @@ export function createAuthorizeSessionProcessor({
         durationMinutes: effectiveRemainingMinutes,
         graceSeconds: config.expiry?.graceSeconds || 0,
         dataLimitMb: transaction.package?.dataLimitMb ?? null,
+        downloadSpeedKbps: transaction.package?.downloadSpeedKbps ?? null,
+        uploadSpeedKbps: transaction.package?.uploadSpeedKbps ?? null,
         maxDevices: Math.max(1, Number(transaction.package?.maxDevices ?? 1)),
         comment: `session:${existingActiveForAddTime.id}|tx:${transaction.id}|add-time`,
       });
@@ -338,6 +340,8 @@ export function createAuthorizeSessionProcessor({
         durationMinutes: session.durationMinutes,
         graceSeconds: config.expiry?.graceSeconds || 0,
         dataLimitMb: transaction.package?.dataLimitMb ?? null,
+        downloadSpeedKbps: transaction.package?.downloadSpeedKbps ?? null,
+        uploadSpeedKbps: transaction.package?.uploadSpeedKbps ?? null,
         maxDevices: Math.max(1, Number(transaction.package?.maxDevices ?? 1)),
         comment: `session:${session.id}|tx:${transaction.id}`,
       });

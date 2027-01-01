@@ -330,6 +330,18 @@ function createStageCTestPrisma({ admins, packages, routers }) {
         Object.assign(s, next, { updatedAt: new Date() });
         return hydrateSession(s);
       },
+      async updateMany({ where = {}, data }) {
+        let count = 0;
+        for (const s of state.sessions.values()) {
+          if (where.id?.in && !where.id.in.includes(s.id)) continue;
+          if (typeof where.id === 'string' && s.id !== where.id) continue;
+          if (where.status && typeof where.status === 'string' && s.status !== where.status) continue;
+          if (where.status?.notIn && where.status.notIn.includes(s.status)) continue;
+          Object.assign(s, data, { updatedAt: new Date() });
+          count += 1;
+        }
+        return { count };
+      },
     },
     voucher: {
       async createMany({ data }) {

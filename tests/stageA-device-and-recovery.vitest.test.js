@@ -381,8 +381,13 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
         async write(cmd, params = []) {
           commands.push({ cmd, params });
           if (cmd === '/ip/hotspot/user/profile/print') {
-            return [{ '.id': '*P1', name: 'pkg-1day-10m', 'shared-users': '3' }];
+            const target = params.find((p) => p.startsWith('?name='))?.slice(6);
+            if (target === 'pkg-1day-10m') {
+              return [{ '.id': '*P1', name: 'pkg-1day-10m', 'shared-users': '3' }];
+            }
+            return [];
           }
+          if (cmd === '/ip/hotspot/user/profile/add') return [{ ret: '*P_ISO' }];
           if (cmd === '/ip/hotspot/user/add') return [{ ret: '*U1' }];
           return [];
         },
@@ -396,16 +401,22 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
       macAddress: 'AA:BB:CC:DD:01:02',
       profileName: 'pkg-1day-10m',
       durationMinutes: 1440,
+      uploadSpeedKbps: 5120,
+      downloadSpeedKbps: 10240,
       maxDevices: 1,
     });
     expect(mtRes.sharedUsers).toBe(1);
 
-    const profileSet = commands.find((c) => c.cmd === '/ip/hotspot/user/profile/set');
-    expect(profileSet).toBeDefined();
-    expect(profileSet.params).toContain('=shared-users=1');
+    // Must NOT mutate shared base profile globally; creates isolated profile with shared-users=1 & rate-limit
+    expect(commands.some((c) => c.cmd === '/ip/hotspot/user/profile/set')).toBe(false);
+    const profileAdd = commands.find((c) => c.cmd === '/ip/hotspot/user/profile/add');
+    expect(profileAdd).toBeDefined();
+    expect(profileAdd.params).toContain('=shared-users=1');
+    expect(profileAdd.params).toContain('=rate-limit=5120k/10240k');
 
     const userAdd = commands.find((c) => c.cmd === '/ip/hotspot/user/add');
     expect(userAdd.params).toContain('=mac-address=AA:BB:CC:DD:01:02');
+    expect(userAdd.params).toContain(`=profile=${mtRes.profileName}`);
   });
 
   it('auto-detects all 4 portal states on GET /api/portal/status (NONE, PENDING, PROVISIONING with retry, ACTIVE)', async () => {

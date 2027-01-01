@@ -151,7 +151,7 @@ export function createAdminService({
   probeMikrotik = null,
   log = logger,
 } = {}) {
-  async function login({ email, password }) {
+  async function login({ email, password }, { ipAddress = null } = {}) {
     const normalizedEmail = email.trim().toLowerCase();
 
     const admin = await prismaClient.adminUser.findUnique({
@@ -162,6 +162,32 @@ export function createAdminService({
     const isPasswordValid = await bcrypt.compare(password, hashToCompare);
 
     if (!admin || !admin.isActive || !isPasswordValid) {
+      const reason = !admin
+        ? 'unknown_email'
+        : !admin.isActive
+          ? 'account_inactive'
+          : 'invalid_password';
+
+      // Audit every failed admin authentication attempt without ever logging or storing the password.
+      if (prismaClient.adminAuditLog?.create) {
+        await prismaClient.adminAuditLog
+          .create({
+            data: {
+              adminId: admin?.id || null,
+              adminEmail: normalizedEmail,
+              action: 'ADMIN_LOGIN_FAILED',
+              targetType: 'ADMIN_AUTH',
+              targetId: admin?.id || null,
+              ipAddress,
+              metadata: { email: normalizedEmail, reason },
+            },
+          })
+          .catch((err) => {
+            log.warn({ err: err.message }, 'Failed to persist ADMIN_LOGIN_FAILED audit log');
+          });
+      }
+
+      log.warn({ email: normalizedEmail, ipAddress, reason }, 'Admin login failed');
       throw new UnauthorizedError('Invalid email or password');
     }
 
@@ -477,6 +503,9 @@ export function createAdminService({
             routerUserId: true,
             durationMinutes: true,
             status: true,
+            bytesIn: true,
+            bytesOut: true,
+            acctSessionTime: true,
             startsAt: true,
             expiresAt: true,
             endedAt: true,
@@ -493,6 +522,14 @@ export function createAdminService({
 
     if (!transaction) {
       throw new NotFoundError('Transaction not found');
+    }
+
+    if (transaction.session) {
+      transaction.session = {
+        ...transaction.session,
+        bytesIn: transaction.session.bytesIn != null ? Number(transaction.session.bytesIn) : null,
+        bytesOut: transaction.session.bytesOut != null ? Number(transaction.session.bytesOut) : null,
+      };
     }
 
     return transaction;
@@ -593,6 +630,9 @@ export function createAdminService({
           status: true,
           isOnline: true,
           lastSeenAt: true,
+          bytesIn: true,
+          bytesOut: true,
+          acctSessionTime: true,
           startsAt: true,
           expiresAt: true,
           endedAt: true,
@@ -615,7 +655,11 @@ export function createAdminService({
     ]);
 
     return {
-      items,
+      items: items.map((s) => ({
+        ...s,
+        bytesIn: s.bytesIn != null ? Number(s.bytesIn) : null,
+        bytesOut: s.bytesOut != null ? Number(s.bytesOut) : null,
+      })),
       pagination: {
         page,
         limit,
