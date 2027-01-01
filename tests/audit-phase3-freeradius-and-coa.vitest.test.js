@@ -169,6 +169,8 @@ describe('Phase 3: Multi-Vendor FreeRADIUS Schema, Driver, RFC 5176 CoA/PoD & Co
       DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
       REDIS_URL: 'redis://localhost:6379',
       ROUTER_DRIVER: 'radius',
+      RADIUS_DEFAULT_NAS_IP: '10.10.0.2',
+      RADIUS_DEFAULT_SECRET: 'radius_test_secret_16chars',
       RADIUS_COA_PORT: '3799',
       RADIUS_INTERIM_INTERVAL_SECONDS: '180',
     });

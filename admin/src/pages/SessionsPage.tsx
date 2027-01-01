@@ -104,7 +104,7 @@ export function SessionsPage() {
         <div>
           <h1>Sessions</h1>
           <p className="muted">
-            Active and historical hotspot sessions with manual re-provision and audited revoke
+            Active and historical hotspot sessions with re-provisioning and audited revoke.
           </p>
         </div>
         <button
@@ -213,7 +213,7 @@ export function SessionsPage() {
                           {s.status === 'PROVISIONING' && (
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
+                              className="btn btn-secondary btn-sm"
                               disabled={retryMutation.isPending}
                               onClick={() => retryMutation.mutate(s.id)}
                             >
@@ -224,7 +224,7 @@ export function SessionsPage() {
                           {(s.status === 'ACTIVE' || s.status === 'PROVISIONING') && (
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="btn btn-danger-outline btn-sm"
                               onClick={() => {
                                 setRevokeTarget(s);
                                 setReason('');

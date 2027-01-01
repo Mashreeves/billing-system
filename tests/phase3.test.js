@@ -878,7 +878,7 @@ describe('Phase 3: Session HTTP endpoints & full payment-to-access end-to-end fl
       assert.ok(currentBody.data.remainingSeconds > 0);
       assert.equal(currentBody.data.routerPassword, undefined);
 
-      // 5. Phone rotates MAC -> reconnect using M-Pesa receipt without paying again
+      // 5. Legacy /api/sessions/reconnect enforces R1: rejects mismatched phone (403), blocks cross-MAC bypass (409 -> SMS OTP required), and allows verified same-MAC recovery (200)
       const wrongPhoneRes = await fetch(`${baseUrl}/api/sessions/reconnect`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -890,7 +890,7 @@ describe('Phase 3: Session HTTP endpoints & full payment-to-access end-to-end fl
       });
       assert.equal(wrongPhoneRes.status, 403);
 
-      const reconnectRes = await fetch(`${baseUrl}/api/sessions/reconnect`, {
+      const crossMacRes = await fetch(`${baseUrl}/api/sessions/reconnect`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -900,17 +900,33 @@ describe('Phase 3: Session HTTP endpoints & full payment-to-access end-to-end fl
           ipAddress: '10.5.50.99',
         }),
       });
-      const reconnectBody = await reconnectRes.json();
-      assert.equal(reconnectRes.status, 200);
-      assert.equal(reconnectBody.data.macAddress, 'AA:BB:CC:DD:EE:99');
-      assert.equal(reconnectBody.data.status, 'ACTIVE');
-      assert.equal(reconnectBody.data.expiresAt, currentBody.data.expiresAt);
-      assert.equal(reconnectBody.data.loggedInImmediately, true);
+      const crossMacBody = await crossMacRes.json();
+      assert.equal(crossMacRes.status, 409);
+      assert.equal(crossMacBody.error.code, 'SESSION_BOUND_TO_OTHER_DEVICE');
+      assert.equal(crossMacBody.data, undefined);
 
-      // Confirm mock router reflects the updated MAC binding
+      // Same-MAC verified receipt reconnect still returns CONNECTED + routerLogin
+      const sameMacRes = await fetch(`${baseUrl}/api/sessions/reconnect`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mpesaReceiptNumber: 'qgrphase3ok',
+          phone: '0712345678',
+          macAddress: 'AA:BB:CC:DD:EE:21',
+          ipAddress: '10.5.50.21',
+        }),
+      });
+      const sameMacBody = await sameMacRes.json();
+      assert.equal(sameMacRes.status, 200);
+      assert.equal(sameMacBody.data.macAddress, 'AA:BB:CC:DD:EE:21');
+      assert.equal(sameMacBody.data.status, 'ACTIVE');
+      assert.equal(sameMacBody.data.expiresAt, currentBody.data.expiresAt);
+      assert.ok(sameMacBody.data.routerLogin.username);
+
+      // Confirm mock router still binds the original MAC (no unauthorized cross-MAC hijack)
       const routerActive = await mockRouter.listActiveSessions();
       assert.equal(routerActive.length, 1);
-      assert.equal(routerActive[0].macAddress, 'AA:BB:CC:DD:EE:99');
+      assert.equal(routerActive[0].macAddress, 'AA:BB:CC:DD:EE:21');
     } finally {
       socket.disconnect();
     }

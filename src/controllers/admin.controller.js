@@ -301,6 +301,15 @@ export function createAdminController(
     res.status(200).json({ data: updated });
   });
 
+  const deleteRouter = asyncHandler(async (req, res) => {
+    const deleted = await adminService.deleteRouter(req.params.id, {
+      adminId: req.admin.id,
+      admin: req.admin,
+      ipAddress: cleanRequestIp(req),
+    });
+    res.status(200).json({ data: deleted });
+  });
+
   const testRouterConnection = asyncHandler(async (req, res) => {
     const result = await adminService.testRouterConnection(req.params.id, {
       adminId: req.admin.id,
@@ -442,6 +451,7 @@ export function createAdminController(
     listRouters,
     createRouter,
     updateRouter,
+    deleteRouter,
     testRouterConnection,
     getStatsSummary,
     listTetherEvents,

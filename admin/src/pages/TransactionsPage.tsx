@@ -119,7 +119,7 @@ export function TransactionsPage() {
         <div>
           <h1>Transactions</h1>
           <p className="muted">
-            M-Pesa payment ledger with server-side pagination, callback forensics, and CSV export
+            M-Pesa payment ledger, Daraja callback records, and CSV export.
           </p>
         </div>
         <div className="page-actions">
@@ -326,7 +326,9 @@ export function TransactionsPage() {
                 <div className="detail-list">
                   <div className="detail-row">
                     <span className="muted">Transaction ID</span>
-                    <span className="mono">{detailQuery.data.id}</span>
+                    <span className="mono truncate-mono" title={detailQuery.data.id}>
+                      {detailQuery.data.id}
+                    </span>
                   </div>
                   <div className="detail-row">
                     <span className="muted">Phone / MAC</span>
@@ -349,7 +351,9 @@ export function TransactionsPage() {
                   </div>
                   <div className="detail-row">
                     <span className="muted">CheckoutRequestID</span>
-                    <span className="mono">{detailQuery.data.checkoutRequestId || '—'}</span>
+                    <span className="mono truncate-mono" title={detailQuery.data.checkoutRequestId || ''}>
+                      {detailQuery.data.checkoutRequestId || '—'}
+                    </span>
                   </div>
                   <div className="detail-row">
                     <span className="muted">Result</span>

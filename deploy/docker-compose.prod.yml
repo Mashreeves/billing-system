@@ -2,7 +2,7 @@
 # WiFi Billing System - Production Docker Compose (behind host Nginx TLS)
 # Run from project root:
 #   docker compose -f deploy/docker-compose.prod.yml up -d --build
-#   docker compose -f deploy/docker-compose.prod.yml exec app npx prisma migrate deploy
+#   docker compose -f deploy/docker-compose.prod.yml exec app ./node_modules/.bin/prisma migrate deploy
 # =============================================================================
 services:
   postgres:

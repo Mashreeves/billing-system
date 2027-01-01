@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -47,7 +48,10 @@ export function evaluateProductionReadiness(
   if (Number.isInteger(trustProxy) && trustProxy >= 1) {
     pass('TRUST_PROXY', `Set to ${trustProxy} (ready behind Nginx reverse proxy)`);
   } else {
-    warn('TRUST_PROXY', 'Set TRUST_PROXY=1 when deployed behind Nginx so req.ip and Secure cookies work');
+    block(
+      'TRUST_PROXY',
+      'Must be >= 1 in production (set TRUST_PROXY=1 behind Nginx so req.ip, rate limiters, and Secure cookies work)',
+    );
   }
 
   const corsOrigin = (env.CORS_ORIGIN || '').trim();
@@ -157,7 +161,8 @@ export function evaluateProductionReadiness(
   }
 
   // 6. Router & SMS readiness
-  if (env.ROUTER_DRIVER === 'mikrotik') {
+  const routerDriver = (env.ROUTER_DRIVER || 'mock').trim();
+  if (routerDriver === 'mikrotik') {
     if (!env.MIKROTIK_HOST || !env.MIKROTIK_USER || looksPlaceholder(env.MIKROTIK_PASSWORD)) {
       block('MIKROTIK_*', 'MIKROTIK_HOST, MIKROTIK_USER, and non-placeholder MIKROTIK_PASSWORD are required');
     } else {
@@ -168,8 +173,39 @@ export function evaluateProductionReadiness(
     } else {
       pass('MIKROTIK_TLS', 'API-SSL (TLS) enabled');
     }
+  } else if (routerDriver === 'radius') {
+    const nasIp = (env.RADIUS_DEFAULT_NAS_IP || '').trim();
+    const radSecret = (env.RADIUS_DEFAULT_SECRET || '').trim();
+    const coaPort = Number(env.RADIUS_COA_PORT || 3799);
+
+    if (!nasIp || !net.isIP(nasIp)) {
+      block(
+        'RADIUS_DEFAULT_NAS_IP',
+        'Valid IPv4/IPv6 RADIUS_DEFAULT_NAS_IP (e.g. WireGuard NAS IP 10.10.0.2) is required when ROUTER_DRIVER=radius',
+      );
+    } else {
+      pass('RADIUS_DEFAULT_NAS_IP', `Configured (${nasIp})`);
+    }
+
+    if (!radSecret || looksPlaceholder(radSecret) || radSecret.length < 16) {
+      block(
+        'RADIUS_DEFAULT_SECRET',
+        'Non-placeholder RADIUS_DEFAULT_SECRET (>= 16 chars) is required when ROUTER_DRIVER=radius',
+      );
+    } else {
+      pass('RADIUS_DEFAULT_SECRET', `Set (${radSecret.length} chars)`);
+    }
+
+    if (!Number.isInteger(coaPort) || coaPort < 1 || coaPort > 65535) {
+      block('RADIUS_COA_PORT', 'RADIUS_COA_PORT must be a valid UDP port (1-65535, default 3799)');
+    } else {
+      pass('ROUTER_DRIVER', `radius (FreeRADIUS SQL + RFC 5176 CoA/PoD UDP ${coaPort})`);
+    }
   } else {
-    warn('ROUTER_DRIVER', 'Still set to "mock"; switch to "mikrotik" before go-live');
+    block(
+      'ROUTER_DRIVER',
+      `Cannot use "${routerDriver}" in production; set ROUTER_DRIVER=mikrotik or ROUTER_DRIVER=radius`,
+    );
   }
 
   if ((env.SMS_PROVIDER || 'log') === 'log') {

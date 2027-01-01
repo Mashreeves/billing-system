@@ -33,6 +33,7 @@ describe('Phase 1: Config loader', () => {
     const parsed = loadConfig({
       NODE_ENV: 'production',
       PORT: '8080',
+      TRUST_PROXY: '1',
       CORS_ORIGIN: 'https://portal.example.com, https://admin.example.com',
       DATABASE_URL: 'postgresql://user:pass@localhost:5432/db',
       REDIS_URL: 'redis://localhost:6379',

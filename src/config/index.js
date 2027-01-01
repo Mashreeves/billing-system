@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -43,7 +44,7 @@ const envSchema = z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .optional(),
     CORS_ORIGIN: z.string().min(1).default('http://localhost:5173'),
-    TRUST_PROXY: z.coerce.number().int().min(0).default(0),
+    TRUST_PROXY: z.coerce.number().int().min(0).optional(),
     ENABLE_WORKERS: z
       .enum(['true', 'false'])
       .default('true')
@@ -54,6 +55,10 @@ const envSchema = z
 
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(60),
+    CATALOG_READ_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    CATALOG_READ_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(600),
+    PACKAGES_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300_000).default(20_000),
+    HEALTH_CACHE_TTL_MS: z.coerce.number().int().min(0).max(30_000).default(2_500),
     PAYMENT_IP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
     PAYMENT_IP_RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(20),
     PAYMENT_PHONE_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
@@ -112,8 +117,8 @@ const envSchema = z
     PORTAL_ACCENT_COLOR: z
       .string()
       .trim()
-      .regex(/^#[0-9A-Fa-f]{6}$/, 'PORTAL_ACCENT_COLOR must be a 6-digit hex color like #0f9d58')
-      .default('#0f9d58'),
+      .regex(/^#[0-9A-Fa-f]{6}$/, 'PORTAL_ACCENT_COLOR must be a 6-digit hex color like #2563eb')
+      .default('#2563eb'),
     PORTAL_SUPPORT_PHONE: z.preprocess(
       (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
       z.string().trim().max(40).optional(),
@@ -255,6 +260,31 @@ const envSchema = z
           message: 'CORS_ORIGIN cannot be "*" in production when credentials are enabled',
         });
       }
+      if (env.ROUTER_DRIVER === 'mock') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['ROUTER_DRIVER'],
+          message:
+            'ROUTER_DRIVER cannot be "mock" in production; configure ROUTER_DRIVER=mikrotik or ROUTER_DRIVER=radius',
+        });
+      }
+      if ((env.TRUST_PROXY ?? 0) < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['TRUST_PROXY'],
+          message:
+            'TRUST_PROXY must be >= 1 in production (set TRUST_PROXY=1 behind Nginx so req.ip, rate limiters, and Secure cookies work)',
+        });
+      }
+    }
+
+    if (env.MPESA_ENV === 'production' && env.MPESA_SHORTCODE === '174379') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['MPESA_SHORTCODE'],
+        message:
+          'MPESA_SHORTCODE cannot use the Daraja sandbox default (174379) when MPESA_ENV=production',
+      });
     }
 
     if (env.NODE_ENV === 'development' && !env.VOUCHER_PEPPER) {
@@ -284,6 +314,36 @@ const envSchema = z
             message: `${key} is required when ROUTER_DRIVER=mikrotik`,
           });
         }
+      }
+    }
+
+    // Fail fast if FreeRADIUS + RFC 5176 CoA/PoD driver is enabled without NAS/secret settings.
+    if (env.ROUTER_DRIVER === 'radius') {
+      if (!env.RADIUS_DEFAULT_NAS_IP) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['RADIUS_DEFAULT_NAS_IP'],
+          message: 'RADIUS_DEFAULT_NAS_IP is required when ROUTER_DRIVER=radius (e.g. WireGuard NAS IP 10.10.0.2)',
+        });
+      } else if (!net.isIP(env.RADIUS_DEFAULT_NAS_IP)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['RADIUS_DEFAULT_NAS_IP'],
+          message: 'RADIUS_DEFAULT_NAS_IP must be a valid IPv4 or IPv6 address',
+        });
+      }
+      if (!env.RADIUS_DEFAULT_SECRET) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['RADIUS_DEFAULT_SECRET'],
+          message: 'RADIUS_DEFAULT_SECRET is required when ROUTER_DRIVER=radius',
+        });
+      } else if (env.NODE_ENV === 'production' && env.RADIUS_DEFAULT_SECRET.length < 16) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['RADIUS_DEFAULT_SECRET'],
+          message: 'RADIUS_DEFAULT_SECRET must be at least 16 characters long in production',
+        });
       }
     }
 
@@ -363,13 +423,17 @@ export function loadConfig(rawEnv = process.env) {
     host: env.HOST,
     logLevel: env.LOG_LEVEL ?? defaultLogLevel,
     corsOrigins,
-    trustProxy: env.TRUST_PROXY,
+    trustProxy: env.TRUST_PROXY ?? 0,
     enableWorkers: env.ENABLE_WORKERS,
     databaseUrl: env.DATABASE_URL,
     redisUrl: env.REDIS_URL,
+    packagesCacheTtlMs: env.PACKAGES_CACHE_TTL_MS,
+    healthCacheTtlMs: env.HEALTH_CACHE_TTL_MS,
     rateLimit: Object.freeze({
       windowMs: env.RATE_LIMIT_WINDOW_MS,
       maxRequests: env.RATE_LIMIT_MAX_REQUESTS,
+      catalogReadWindowMs: env.CATALOG_READ_RATE_LIMIT_WINDOW_MS,
+      catalogReadMaxRequests: env.CATALOG_READ_RATE_LIMIT_MAX_REQUESTS,
       paymentIpWindowMs: env.PAYMENT_IP_RATE_LIMIT_WINDOW_MS,
       paymentIpMaxRequests: env.PAYMENT_IP_RATE_LIMIT_MAX_REQUESTS,
       paymentPhoneWindowMs: env.PAYMENT_PHONE_RATE_LIMIT_WINDOW_MS,

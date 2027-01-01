@@ -315,6 +315,12 @@ export function createAdminRouter({
     validate({ params: uuidIdParamsSchema, body: updateRouterBodySchema }),
     controller.updateRouter,
   );
+  router.delete(
+    '/routers/:id',
+    requireOwner,
+    validate({ params: uuidIdParamsSchema }),
+    controller.deleteRouter,
+  );
   router.post(
     '/routers/:id/test',
     requireStaffWrite,

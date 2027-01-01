@@ -61,6 +61,21 @@ export function createApp(deps = {}) {
   app.use(
     pinoHttp({
       logger,
+      autoLogging: {
+        ignore(req) {
+          const url = req.url || '';
+          return (
+            url === '/health' ||
+            url === '/health/live' ||
+            url === '/health/ready' ||
+            url === '/favicon.ico' ||
+            url.startsWith('/portal/portal.css') ||
+            url.startsWith('/portal/portal.js') ||
+            url.startsWith('/portal/logo.svg') ||
+            url.startsWith('/socket.io/')
+          );
+        },
+      },
       serializers: {
         req(req) {
           return {

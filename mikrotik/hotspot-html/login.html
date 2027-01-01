@@ -8,55 +8,98 @@
     <!--
       MikroTik Hotspot External Captive Portal Redirect Template
       Upload to RouterOS: /hotspot/login.html (or flash/hotspot/login.html)
-      Replace "http://192.168.88.10:3000" with your billing server's reachable URL.
+      Replace "http://192.168.88.10:3000" with your billing server's reachable HTTPS URL.
     -->
     <meta
       http-equiv="refresh"
       content="0; url=http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&nas_id=$(identity)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
     />
-    <title>Connecting to WiFi Portal...</title>
+    <title>Opening Wi-Fi Portal</title>
     <style>
+      :root {
+        --bg: #f6f8fb;
+        --sf: #ffffff;
+        --bd: #e2e8f0;
+        --tx: #0f172a;
+        --mu: #64748b;
+        --ac: #2563eb;
+        --ac-h: #1d4ed8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #09090b;
+          --sf: #111113;
+          --bd: #27272a;
+          --tx: #fafafa;
+          --mu: #a1a1aa;
+        }
+      }
+      * { box-sizing: border-box; }
       body {
         margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: #f1f5f9;
-        color: #0f172a;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--tx);
         display: grid;
         place-items: center;
         min-height: 100vh;
-        padding: 24px;
+        padding: 16px;
         text-align: center;
       }
       .box {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
+        background: var(--sf);
+        border: 1px solid var(--bd);
         border-radius: 14px;
         padding: 24px;
-        max-width: 380px;
+        max-width: 360px;
         width: 100%;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       }
+      .ico {
+        width: 40px;
+        height: 40px;
+        margin: 0 auto 16px;
+        border-radius: 8px;
+        background: var(--ac);
+        display: grid;
+        place-items: center;
+      }
+      h2 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 700; letter-spacing: -0.02em; }
+      p { margin: 0; color: var(--mu); font-size: 0.9rem; line-height: 1.5; }
       a.btn {
         display: inline-block;
-        margin-top: 14px;
-        padding: 12px 20px;
-        border-radius: 10px;
-        background: #16a34a;
+        margin-top: 20px;
+        padding: 10px 16px;
+        width: 100%;
+        min-height: 44px;
+        border-radius: 6px;
+        background: var(--ac);
         color: #ffffff;
         text-decoration: none;
-        font-weight: 700;
+        font-weight: 600;
+        font-size: 0.94rem;
+        line-height: 22px;
       }
+      a.btn:hover { background: var(--ac-h); }
     </style>
   </head>
   <body>
     <div class="box">
-      <h2>Opening WiFi Portal...</h2>
-      <p>Redirecting you to choose a WiFi package and pay via M-Pesa.</p>
+      <div class="ico" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="32" height="32" fill="none">
+          <path d="M12 22.5a17 17 0 0 1 24 0" stroke="#fff" stroke-width="2.75" stroke-linecap="round"/>
+          <path d="M17.2 28a9.6 9.6 0 0 1 13.6 0" stroke="#fff" stroke-width="2.75" stroke-linecap="round"/>
+          <circle cx="24" cy="34" r="2.4" fill="#fff"/>
+        </svg>
+      </div>
+      <h2>Opening Wi-Fi portal</h2>
+      <p>Redirecting you to select a plan or enter a voucher code.</p>
       <a
         id="portal-link"
         class="btn"
         href="http://192.168.88.10:3000/portal/?mac=$(mac)&ip=$(ip)&nas_id=$(identity)&link-login-only=$(link-login-only-esc)&link-orig=$(link-orig-esc)&error=$(error-esc)"
       >
-        Continue to WiFi Portal
+        Continue to portal
       </a>
     </div>
     <script>

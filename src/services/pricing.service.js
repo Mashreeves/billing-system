@@ -1,5 +1,6 @@
 import { BadRequestError, NotFoundError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
+import { invalidatePackagesCache } from '../lib/packagesCache.js';
 import { prisma } from '../lib/prisma.js';
 import {
   calculateCustomHoursPriceKes,
@@ -420,6 +421,8 @@ export function createPricingService({ prismaClient = prisma, log = logger } = {
     } else {
       await runMutation(prismaClient);
     }
+
+    invalidatePackagesCache();
 
     const changesCount = (settingsChanged ? 1 : 0) + packageChanges.length;
     log.info(

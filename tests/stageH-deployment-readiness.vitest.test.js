@@ -62,10 +62,10 @@ describe('Stage H: Production Deployment Artifacts, Secrets Rotation & Pre-Fligh
     expect(blockerKeys).toContain('SEED_ADMIN_PASSWORD');
     expect(blockerKeys).toContain('MPESA_SHORTCODE');
     expect(blockerKeys).toContain('MPESA_CALLBACK_BASE_URL');
+    expect(blockerKeys).toContain('TRUST_PROXY');
+    expect(blockerKeys).toContain('ROUTER_DRIVER');
 
     const warningKeys = report.warnings.map((w) => w.key);
-    expect(warningKeys).toContain('TRUST_PROXY');
-    expect(warningKeys).toContain('ROUTER_DRIVER');
     expect(warningKeys).toContain('SMS_PROVIDER');
   });
 

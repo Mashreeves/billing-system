@@ -187,8 +187,7 @@ export function VouchersPage() {
         <div>
           <h1>Vouchers</h1>
           <p className="muted">
-            Post-payment reconnect codes and admin prepaid batches. Only masked codes (••••-••••-XXXX) are
-            shown; plain payment codes can never be viewed after issuance.
+            Post-payment reconnect codes and prepaid batches. Codes are stored hashed and shown masked only.
           </p>
         </div>
         <div className="page-actions">
@@ -362,7 +361,7 @@ export function VouchersPage() {
                           {canRevoke ? (
                             <button
                               type="button"
-                              className="btn btn-danger btn-sm"
+                              className="btn btn-danger-outline btn-sm"
                               onClick={() => {
                                 setRevokeTarget(v);
                                 setRevokeReason('');

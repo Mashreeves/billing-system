@@ -271,9 +271,16 @@ describe('Audit Phase 1: Security Hardening, Multi-Site nas_id & Portal Auth', (
   it('Task 2: requires ENCRYPTION_KEY in production, forbids JWT_SECRET fallback in prod, and enforces RouterOS TLS defaults + MIKROTIK_TLS_CA_PATH', () => {
     const baseProdEnv = {
       NODE_ENV: 'production',
+      TRUST_PROXY: '1',
       CORS_ORIGIN: 'https://wifi.example.co.ke',
       DATABASE_URL: 'postgresql://u:p@localhost:5432/db',
       REDIS_URL: 'redis://localhost:6379',
+      ROUTER_DRIVER: 'mikrotik',
+      MIKROTIK_HOST: '10.10.0.2',
+      MIKROTIK_USER: 'billing-api',
+      MIKROTIK_PASSWORD: 'StrongRouterApiPassword!',
+      MPESA_ENV: 'production',
+      MPESA_SHORTCODE: '4123456',
       MPESA_CONSUMER_KEY: 'k',
       MPESA_CONSUMER_SECRET: 's',
       MPESA_PASSKEY: 'p',

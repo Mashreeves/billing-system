@@ -395,11 +395,14 @@ export interface AdminSessionRow {
 export interface AdminRouterRow {
   id: string;
   name: string;
-  driver: 'mock' | 'mikrotik';
+  nasIdentifier: string | null;
+  siteId: string | null;
+  driver: 'mock' | 'mikrotik' | 'radius';
   host: string;
   port: number;
   username: string | null;
   hasPassword: boolean;
+  hasRadiusSecret?: boolean;
   useTls: boolean;
   hotspotServer: string;
   location: string | null;

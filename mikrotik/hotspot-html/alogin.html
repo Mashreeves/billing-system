@@ -3,48 +3,116 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="refresh" content="2; url=$(link-redirect)" />
     <meta http-equiv="pragma" content="no-cache" />
     <meta http-equiv="expires" content="-1" />
-    <title>WiFi Connected</title>
+    <title>Wi-Fi Connected</title>
     <style>
+      :root {
+        --bg: #f6f8fb;
+        --sf: #ffffff;
+        --bd: #e2e8f0;
+        --tx: #0f172a;
+        --mu: #64748b;
+        --ac: #2563eb;
+        --ac-h: #1d4ed8;
+        --ok: #059669;
+        --ok-s: #ecfdf5;
+        --ok-b: #a7f3d0;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #09090b;
+          --sf: #111113;
+          --bd: #27272a;
+          --tx: #fafafa;
+          --mu: #a1a1aa;
+          --ok: #4ade80;
+          --ok-s: rgba(34, 197, 94, 0.14);
+          --ok-b: rgba(34, 197, 94, 0.38);
+        }
+      }
+      * { box-sizing: border-box; }
       body {
         margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: #f0fdf4;
-        color: #0f172a;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--tx);
         display: grid;
         place-items: center;
         min-height: 100vh;
-        padding: 24px;
+        padding: 16px;
         text-align: center;
       }
       .box {
-        background: #ffffff;
-        border: 1px solid #86efac;
+        background: var(--sf);
+        border: 1px solid var(--bd);
         border-radius: 14px;
         padding: 24px;
-        max-width: 380px;
+        max-width: 360px;
         width: 100%;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
       }
-      a {
+      .ico {
+        width: 44px;
+        height: 44px;
+        margin: 0 auto 16px;
+        border-radius: 50%;
+        border: 1px solid var(--ok-b);
+        background: var(--ok-s);
+        color: var(--ok);
+        display: grid;
+        place-items: center;
+      }
+      h2 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 700; letter-spacing: -0.02em; }
+      p { margin: 0; color: var(--mu); font-size: 0.9rem; line-height: 1.5; }
+      a.btn {
         display: inline-block;
-        margin-top: 12px;
-        color: #15803d;
-        font-weight: 700;
+        margin-top: 20px;
+        padding: 10px 16px;
+        width: 100%;
+        min-height: 44px;
+        border-radius: 6px;
+        background: var(--ac);
+        color: #ffffff;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 0.94rem;
+        line-height: 22px;
       }
+      a.btn:hover { background: var(--ac-h); }
     </style>
   </head>
   <body>
     <div class="box">
-      <h2>You are online!</h2>
-      <p>Your WiFi session is now active. Redirecting...</p>
-      <a href="$(link-redirect)">Continue browsing</a>
+      <div class="ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 6L9 17l-5-5"/>
+        </svg>
+      </div>
+      <h2>Connected</h2>
+      <p>Your Wi-Fi session is active. Redirecting automatically.</p>
+      <a id="continue-link" class="btn" href="/" data-redirect-esc="$(link-redirect-esc)">Continue browsing</a>
     </div>
     <script>
-      setTimeout(function () {
-        window.location.replace('$(link-redirect)');
-      }, 1500);
+      (function () {
+        var link = document.getElementById('continue-link');
+        if (!link) return;
+        var encoded = link.getAttribute('data-redirect-esc') || '';
+        var target = '';
+        try {
+          target = decodeURIComponent(encoded).trim();
+        } catch (_err) {
+          target = '';
+        }
+        // Only permit absolute http(s) redirect URLs; block javascript:, data:, or protocol-relative injection
+        if (!/^https?:\/\/[^\s"'<>]+$/i.test(target)) {
+          return;
+        }
+        link.setAttribute('href', target);
+        setTimeout(function () {
+          window.location.replace(target);
+        }, 1500);
+      })();
     </script>
   </body>
 </html>

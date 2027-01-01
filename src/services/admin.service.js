@@ -4,6 +4,7 @@ import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { ConflictError, NotFoundError, UnauthorizedError } from '../lib/errors.js';
 import { logger } from '../lib/logger.js';
 import { normalizeKenyanPhone } from '../lib/normalizers.js';
+import { invalidatePackagesCache } from '../lib/packagesCache.js';
 import { prisma } from '../lib/prisma.js';
 import { invalidateDashboardCache } from '../lib/redis.js';
 import { jobQueues } from '../jobs/queues.js';
@@ -327,6 +328,7 @@ export function createAdminService({
     const created = await prismaClient.package.create({
       data,
     });
+    invalidatePackagesCache();
 
     await recordAudit({
       admin,
@@ -356,6 +358,7 @@ export function createAdminService({
       where: { id: packageId },
       data,
     });
+    invalidatePackagesCache();
 
     await recordAudit({
       admin,
@@ -777,11 +780,14 @@ export function createAdminService({
 
   async function syncRouterToFreeRadiusNas(record, plainRadiusSecret) {
     if (!prismaClient?.radNas?.upsert || !record?.host || !plainRadiusSecret) return;
+    const coaPort =
+      record.port && record.port !== 8728 && record.port !== 8729 ? record.port : 3799;
     await prismaClient.radNas
       .upsert({
         where: { nasname: record.host },
         update: {
           shortname: (record.nasIdentifier || record.name).slice(0, 32),
+          ports: coaPort,
           secret: plainRadiusSecret.slice(0, 60),
           description: `Router ${record.name}${record.siteId ? ` (${record.siteId})` : ''}`.slice(0, 200),
         },
@@ -789,7 +795,7 @@ export function createAdminService({
           nasname: record.host,
           shortname: (record.nasIdentifier || record.name).slice(0, 32),
           type: 'other',
-          ports: record.port && record.port !== 8728 && record.port !== 8729 ? record.port : 3799,
+          ports: coaPort,
           secret: plainRadiusSecret.slice(0, 60),
           description: `Router ${record.name}${record.siteId ? ` (${record.siteId})` : ''}`.slice(0, 200),
         },
@@ -797,6 +803,31 @@ export function createAdminService({
       .catch((err) => {
         log.warn({ err: err.message, routerId: record.id }, 'Failed to sync Router into FreeRADIUS nas table');
       });
+  }
+
+  async function removeRouterFromFreeRadiusNas(nasname, { excludeRouterId = null } = {}) {
+    if (!prismaClient?.radNas?.deleteMany || !nasname) return;
+    try {
+      if (prismaClient.router?.findFirst) {
+        const otherActive = await prismaClient.router.findFirst({
+          where: {
+            ...(excludeRouterId ? { id: { not: excludeRouterId } } : {}),
+            host: nasname,
+            isActive: true,
+            OR: [{ driver: 'radius' }, { radiusSecret: { not: null } }],
+          },
+          select: { id: true },
+        });
+        if (otherActive) {
+          return;
+        }
+      }
+      await prismaClient.radNas.deleteMany({
+        where: { nasname },
+      });
+    } catch (err) {
+      log.warn({ err: err.message, nasname }, 'Failed to remove stale Router entry from FreeRADIUS nas table');
+    }
   }
 
   async function listRouters() {
@@ -863,8 +894,12 @@ export function createAdminService({
       },
     });
 
-    if (data.radiusSecret) {
-      await syncRouterToFreeRadiusNas(created, data.radiusSecret);
+    if (created.isActive) {
+      const plainRadiusSecret =
+        data.radiusSecret || (created.driver === 'radius' ? config.radius?.defaultSecret || '' : '');
+      if (plainRadiusSecret) {
+        await syncRouterToFreeRadiusNas(created, plainRadiusSecret);
+      }
     }
 
     await recordAudit({
@@ -928,13 +963,26 @@ export function createAdminService({
       data: updateData,
     });
 
-    if (updated.driver === 'radius' || data.radiusSecret) {
+    // Clean up orphaned FreeRADIUS `nas` row when router host IP changes or router is deactivated/switched off RADIUS.
+    if (existing.host && existing.host !== updated.host) {
+      await removeRouterFromFreeRadiusNas(existing.host, { excludeRouterId: updated.id });
+    }
+
+    if (!updated.isActive) {
+      await removeRouterFromFreeRadiusNas(updated.host, { excludeRouterId: updated.id });
+    } else if (updated.driver === 'radius' || data.radiusSecret || updated.radiusSecret) {
       const plainSecret =
         data.radiusSecret ||
-        (updated.radiusSecret ? decryptSecret(updated.radiusSecret, encryptionKey) : '');
+        (updated.radiusSecret
+          ? decryptSecret(updated.radiusSecret, encryptionKey)
+          : updated.driver === 'radius'
+            ? config.radius?.defaultSecret || ''
+            : '');
       if (plainSecret) {
         await syncRouterToFreeRadiusNas(updated, plainSecret);
       }
+    } else if (existing.driver === 'radius' || existing.radiusSecret) {
+      await removeRouterFromFreeRadiusNas(updated.host, { excludeRouterId: updated.id });
     }
 
     await recordAudit({
@@ -957,6 +1005,40 @@ export function createAdminService({
         ? await router.getStatus().catch(() => null)
         : null;
     return sanitizeRouterRecord(updated, liveMockStatus);
+  }
+
+  async function deleteRouter(routerId, { adminId, admin, ipAddress } = {}) {
+    const existing = await prismaClient.router.findUnique({
+      where: { id: routerId },
+    });
+    if (!existing) {
+      throw new NotFoundError('Router not found');
+    }
+
+    await prismaClient.router.delete({
+      where: { id: routerId },
+    });
+
+    await removeRouterFromFreeRadiusNas(existing.host, { excludeRouterId: routerId });
+
+    await recordAudit({
+      admin,
+      adminId,
+      action: 'ROUTER_DELETED',
+      targetType: 'ROUTER',
+      targetId: existing.id,
+      ipAddress,
+      metadata: {
+        name: existing.name,
+        driver: existing.driver,
+        host: existing.host,
+        nasIdentifier: existing.nasIdentifier || null,
+      },
+    });
+    await invalidateDashboardCache().catch(() => {});
+
+    log.info({ adminId, routerId: existing.id, name: existing.name }, 'Admin deleted router');
+    return { deleted: true, id: existing.id, name: existing.name };
   }
 
   async function testRouterConnection(routerId, { adminId } = {}) {
@@ -1304,6 +1386,7 @@ export function createAdminService({
     listRouters,
     createRouter,
     updateRouter,
+    deleteRouter,
     testRouterConnection,
     getStatsSummary,
     getSystemInfo,

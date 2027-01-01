@@ -11,6 +11,7 @@ process.env.ENABLE_WORKERS = 'false';
 const { createApp } = await import('../src/app.js');
 const { createAuthorizeSessionProcessor } = await import('../src/jobs/authorize-session.js');
 const { parseStkCallback } = await import('../src/lib/normalizers.js');
+const { signPortalAccessToken } = await import('../src/lib/portalToken.js');
 const { prisma } = await import('../src/lib/prisma.js');
 const { createAdminService } = await import('../src/services/admin.service.js');
 const { createBillingService } = await import('../src/services/billing.service.js');
@@ -283,10 +284,15 @@ describe('Stage D: Admin Vouchers (Both Sources, Masked Only, Revoke + Audit) & 
     createdVoucherIds.push(payVoucher.id);
     createdSessionIds.push(payVoucher.boundSessionId);
 
-    // Reveal once to prove the admin API NEVER returns this plain code
+    // Reveal once with bound portal cookie to prove the admin API NEVER returns this plain code
+    const revealCookie = `wifi_portal_access=${signPortalAccessToken({
+      macAddress: mac,
+      transactionId: init.transactionId,
+      secret: 'stage-d-jwt-secret-must-be-at-least-32-chars-long',
+    })}`;
     const revealRes = await fetch(`${baseUrl}/api/vouchers/reveal`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: revealCookie },
       body: JSON.stringify({ transactionId: init.transactionId, mac }),
     });
     const plainPaymentCode = (await revealRes.json()).data.code;

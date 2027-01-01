@@ -19,7 +19,11 @@ export function createSessionsController(
     const reconnected = await sessionService.reconnectSession(req.body);
 
     const mac = reconnected.macAddress || req.body.mac || req.body.macAddress;
-    if (mac && (reconnected.sessionId || reconnected.id || reconnected.transactionId)) {
+    if (
+      reconnected.credentialsVerified === true &&
+      mac &&
+      (reconnected.sessionId || reconnected.id || reconnected.transactionId)
+    ) {
       setPortalAccessCookie(req, res, {
         macAddress: mac,
         sessionId: reconnected.sessionId || reconnected.id || null,
@@ -28,7 +32,8 @@ export function createSessionsController(
       });
     }
 
-    const statusCode = reconnected.status === 'PROVISIONING' ? 202 : 200;
+    const statusCode =
+      reconnected.status === 'PROVISIONING' || reconnected.outcome === 'PROVISIONING' ? 202 : 200;
     res.status(statusCode).json({
       data: reconnected,
     });

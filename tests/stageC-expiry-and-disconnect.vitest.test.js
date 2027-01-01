@@ -12,6 +12,7 @@ const { createApp } = await import('../src/app.js');
 const { createAuthorizeSessionProcessor } = await import('../src/jobs/authorize-session.js');
 const { createRouterSyncProcessor } = await import('../src/jobs/workers/router-sync.worker.js');
 const { parseStkCallback } = await import('../src/lib/normalizers.js');
+const { signPortalAccessToken } = await import('../src/lib/portalToken.js');
 const { prisma } = await import('../src/lib/prisma.js');
 const { createBillingService } = await import('../src/services/billing.service.js');
 const { createMikrotikRouter, formatRouterOsDuration } = await import(
@@ -354,10 +355,14 @@ describe('Stage C: Automatic Disconnect on Expiry, Safety Nets, Grace Period, Ex
     createdVoucherIds.push(voucher.id);
     createdSessionIds.push(voucher.boundSessionId);
 
-    // Claim the one-time plain code via POST /api/vouchers/reveal so we can test entering it AFTER expiry
+    // Claim the one-time plain code via POST /api/vouchers/reveal with bound portal cookie
+    const revealCookie = `wifi_portal_access=${signPortalAccessToken({
+      macAddress: mac,
+      transactionId: init.transactionId,
+    })}`;
     const revealRes = await fetch(`${baseUrl}/api/vouchers/reveal`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: revealCookie },
       body: JSON.stringify({ transactionId: init.transactionId, mac }),
     });
     expect(revealRes.status).toBe(200);

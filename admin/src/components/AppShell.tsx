@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
@@ -15,6 +16,8 @@ import {
   MessageSquare,
   Moon,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Radio,
   Router as RouterIcon,
   Server,
@@ -28,98 +31,138 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { apiRequest } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { useAdminLive } from '../lib/live';
 import { useTheme } from '../lib/theme';
+import type { AdminRouterRow, ApiEnvelope } from '../types/api';
 import { useToast } from './ToastProvider';
+
+const SIDEBAR_STORAGE_KEY = 'wifi_admin_sidebar_collapsed';
+
+const ROUTE_TITLES: Record<string, string> = {
+  '/': 'Overview',
+  '/online': 'Online Now',
+  '/attention': 'Needs Attention',
+  '/needs-attention': 'Needs Attention',
+  '/tether': 'Tether & Reviews',
+  '/users': 'Users',
+  '/transactions': 'Transactions',
+  '/sessions': 'Sessions',
+  '/packages': 'Packages',
+  '/pricing': 'Pricing & Portal',
+  '/vouchers': 'Vouchers',
+  '/routers': 'Routers',
+  '/notifications': 'Notifications',
+  '/reports': 'Reports',
+  '/security': 'Account & Security',
+  '/audit': 'Audit Log',
+  '/staff': 'Staff Management',
+  '/system': 'System Posture',
+};
+
+function getInitials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'AD';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
 
 function SidebarNav({
   isOwner,
+  collapsed = false,
   onNavigate,
 }: {
   isOwner: boolean;
+  collapsed?: boolean;
   onNavigate?: () => void;
 }) {
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `nav-item${isActive ? ' active' : ''}`;
 
+  const itemProps = (label: string) => ({
+    className: linkClass,
+    onClick: onNavigate,
+    title: collapsed ? label : undefined,
+  });
+
   return (
     <nav className="sidebar-nav" aria-label="Admin Navigation">
       <div className="nav-group-label">Monitor</div>
-      <NavLink to="/" end className={linkClass} onClick={onNavigate}>
-        <LayoutDashboard size={17} aria-hidden="true" />
-        <span>Overview</span>
+      <NavLink to="/" end {...itemProps('Overview')}>
+        <LayoutDashboard size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Overview</span>
       </NavLink>
-      <NavLink to="/online" className={linkClass} onClick={onNavigate}>
-        <Radio size={17} aria-hidden="true" />
-        <span>Online Now</span>
+      <NavLink to="/online" {...itemProps('Online Now')}>
+        <Radio size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Online Now</span>
       </NavLink>
-      <NavLink to="/attention" className={linkClass} onClick={onNavigate}>
-        <AlertTriangle size={17} aria-hidden="true" />
-        <span>Needs Attention</span>
+      <NavLink to="/attention" {...itemProps('Needs Attention')}>
+        <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Needs Attention</span>
       </NavLink>
-      <NavLink to="/tether" className={linkClass} onClick={onNavigate}>
-        <ShieldAlert size={17} aria-hidden="true" />
-        <span>Tether &amp; Reviews</span>
+      <NavLink to="/tether" {...itemProps('Tether & Reviews')}>
+        <ShieldAlert size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Tether &amp; Reviews</span>
       </NavLink>
-      <NavLink to="/users" className={linkClass} onClick={onNavigate}>
-        <Users size={17} aria-hidden="true" />
-        <span>Users</span>
+      <NavLink to="/users" {...itemProps('Users')}>
+        <Users size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Users</span>
       </NavLink>
 
       <div className="nav-group-label">Operations</div>
-      <NavLink to="/transactions" className={linkClass} onClick={onNavigate}>
-        <CreditCard size={17} aria-hidden="true" />
-        <span>Transactions</span>
+      <NavLink to="/transactions" {...itemProps('Transactions')}>
+        <CreditCard size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Transactions</span>
       </NavLink>
-      <NavLink to="/sessions" className={linkClass} onClick={onNavigate}>
-        <Activity size={17} aria-hidden="true" />
-        <span>Sessions</span>
+      <NavLink to="/sessions" {...itemProps('Sessions')}>
+        <Activity size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Sessions</span>
       </NavLink>
-      <NavLink to="/packages" className={linkClass} onClick={onNavigate}>
-        <Package size={17} aria-hidden="true" />
-        <span>Packages</span>
+      <NavLink to="/packages" {...itemProps('Packages')}>
+        <Package size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Packages</span>
       </NavLink>
-      <NavLink to="/pricing" className={linkClass} onClick={onNavigate}>
-        <SlidersHorizontal size={17} aria-hidden="true" />
-        <span>Pricing &amp; Portal</span>
+      <NavLink to="/pricing" {...itemProps('Pricing & Portal')}>
+        <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Pricing &amp; Portal</span>
       </NavLink>
-      <NavLink to="/vouchers" className={linkClass} onClick={onNavigate}>
-        <Ticket size={17} aria-hidden="true" />
-        <span>Vouchers</span>
+      <NavLink to="/vouchers" {...itemProps('Vouchers')}>
+        <Ticket size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Vouchers</span>
       </NavLink>
-      <NavLink to="/routers" className={linkClass} onClick={onNavigate}>
-        <RouterIcon size={17} aria-hidden="true" />
-        <span>Routers</span>
+      <NavLink to="/routers" {...itemProps('Routers')}>
+        <RouterIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Routers</span>
       </NavLink>
-      <NavLink to="/notifications" className={linkClass} onClick={onNavigate}>
-        <MessageSquare size={17} aria-hidden="true" />
-        <span>Notifications</span>
+      <NavLink to="/notifications" {...itemProps('Notifications')}>
+        <MessageSquare size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Notifications</span>
       </NavLink>
 
       <div className="nav-group-label">Insights &amp; Admin</div>
-      <NavLink to="/reports" className={linkClass} onClick={onNavigate}>
-        <BarChart2 size={17} aria-hidden="true" />
-        <span>Reports</span>
+      <NavLink to="/reports" {...itemProps('Reports')}>
+        <BarChart2 size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Reports</span>
       </NavLink>
-      <NavLink to="/security" className={linkClass} onClick={onNavigate}>
-        <ShieldCheck size={17} aria-hidden="true" />
-        <span>Account &amp; Security</span>
+      <NavLink to="/security" {...itemProps('Account & Security')}>
+        <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span className="nav-label">Account &amp; Security</span>
       </NavLink>
 
       {isOwner && (
         <>
-          <NavLink to="/audit" className={linkClass} onClick={onNavigate}>
-            <ClipboardList size={17} aria-hidden="true" />
-            <span>Audit Log</span>
+          <NavLink to="/audit" {...itemProps('Audit Log')}>
+            <ClipboardList size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span className="nav-label">Audit Log</span>
           </NavLink>
-          <NavLink to="/staff" className={linkClass} onClick={onNavigate}>
-            <UserCog size={17} aria-hidden="true" />
-            <span>Staff</span>
+          <NavLink to="/staff" {...itemProps('Staff')}>
+            <UserCog size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span className="nav-label">Staff</span>
           </NavLink>
-          <NavLink to="/system" className={linkClass} onClick={onNavigate}>
-            <Server size={17} aria-hidden="true" />
-            <span>System Posture</span>
+          <NavLink to="/system" {...itemProps('System Posture')}>
+            <Server size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span className="nav-label">System Posture</span>
           </NavLink>
         </>
       )}
@@ -133,7 +176,38 @@ export function AppShell() {
   const { theme, toggleTheme } = useTheme();
   const { notify } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const routerHealthQuery = useQuery<AdminRouterRow[]>({
+    queryKey: ['admin', 'routers'],
+    queryFn: async () => {
+      const res = await apiRequest<ApiEnvelope<AdminRouterRow[]>>('/api/admin/routers');
+      return res.data;
+    },
+    enabled: Boolean(admin),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -148,25 +222,56 @@ export function AppShell() {
         ? 'Reconnecting'
         : 'Polling';
 
+  const currentPageTitle = ROUTE_TITLES[location.pathname] ?? 'Operations Console';
+  const activeRouters = (routerHealthQuery.data ?? []).filter((r) => r.isActive);
+  const onlineRouters = activeRouters.filter((r) => r.status === 'ONLINE').length;
+  const routerStatusTone =
+    activeRouters.length === 0
+      ? ''
+      : onlineRouters === activeRouters.length
+        ? ' healthy'
+        : ' degraded';
+
   return (
     <div className="shell">
-      <aside className="sidebar" aria-label="Sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-mark" aria-hidden="true">
-            <Wifi size={20} />
+      <aside className={`sidebar${collapsed ? ' collapsed' : ''}`} aria-label="Sidebar">
+        <div className="sidebar-top">
+          <div className="sidebar-brand">
+            <div className="brand-mark" aria-hidden="true">
+              <Wifi size={19} />
+            </div>
+            <div className="brand-text">
+              <strong className="brand-title">WiFi Billing</strong>
+              <span className="brand-subtitle">ISP Operations</span>
+            </div>
           </div>
-          <div>
-            <strong className="brand-title">WiFi Billing Admin</strong>
-            <span className="brand-subtitle">Operations Console</span>
-          </div>
+
+          <button
+            type="button"
+            className="icon-btn desktop-only"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!collapsed}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {collapsed ? (
+              <PanelLeftOpen size={17} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={17} aria-hidden="true" />
+            )}
+          </button>
         </div>
 
-        <SidebarNav isOwner={isOwner} />
+        <SidebarNav isOwner={isOwner} collapsed={collapsed} />
 
         <div className="sidebar-footer">
-          <a href="/portal" className="nav-item muted-link">
+          <a
+            href="/portal"
+            className="nav-item muted-link"
+            title={collapsed ? 'Customer Portal' : undefined}
+          >
             <Wifi size={16} aria-hidden="true" />
-            <span>Customer Portal</span>
+            <span className="nav-label">Customer Portal</span>
           </a>
         </div>
       </aside>
@@ -211,10 +316,23 @@ export function AppShell() {
               </Dialog.Portal>
             </Dialog.Root>
 
-            <span className="mobile-brand-title mobile-only">WiFi Billing Admin</span>
+            <span className="topbar-title">{currentPageTitle}</span>
           </div>
 
           <div className="topbar-right">
+            {routerHealthQuery.data && (
+              <Link
+                to="/routers"
+                className={`router-health-pill hide-sm${routerStatusTone}`}
+                title="View router and RADIUS NAS status"
+              >
+                <span className="live-dot" aria-hidden="true" />
+                <span>
+                  Routers {onlineRouters}/{activeRouters.length}
+                </span>
+              </Link>
+            )}
+
             <span
               className={`live-pill live-${liveStatus}`}
               title={
@@ -241,14 +359,17 @@ export function AppShell() {
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger asChild>
                   <button type="button" className="user-trigger">
-                    <div className="user-meta">
+                    <span className="user-avatar" aria-hidden="true">
+                      {getInitials(admin.name)}
+                    </span>
+                    <div className="user-meta hide-xs">
                       <span className="user-name">{admin.name}</span>
-                      <span className="user-email hide-xs">{admin.email}</span>
+                      <span className="user-email">{admin.email}</span>
                     </div>
                     <span className={`role-pill role-${admin.effectiveRole.toLowerCase()}`}>
                       {admin.effectiveRole}
                     </span>
-                    <ChevronDown size={15} aria-hidden="true" />
+                    <ChevronDown size={14} aria-hidden="true" />
                   </button>
                 </DropdownMenu.Trigger>
 

@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -15,6 +16,7 @@ import {
 import { projectPublicPackage } from '../lib/pricing.js';
 import { prisma } from '../lib/prisma.js';
 import {
+  catalogReadRateLimiter,
   publicRateLimiter,
   recoveryIpRateLimiter,
   recoveryMacRateLimiter,
@@ -169,7 +171,7 @@ function sanitizeNasIdentifier(raw) {
 }
 
 function hexToRgb(hex) {
-  const clean = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(1) : '0f9d58';
+  const clean = /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.slice(1) : '2563eb';
   const r = Number.parseInt(clean.slice(0, 2), 16);
   const g = Number.parseInt(clean.slice(2, 4), 16);
   const b = Number.parseInt(clean.slice(4, 6), 16);
@@ -188,7 +190,7 @@ function darkenHex(hex, factor = 0.82) {
 }
 
 function buildAccentOverrideCss(accentHex) {
-  const safeHex = /^#[0-9A-Fa-f]{6}$/.test(accentHex) ? accentHex : '#0f9d58';
+  const safeHex = /^#[0-9A-Fa-f]{6}$/.test(accentHex) ? accentHex : '#2563eb';
   const hoverHex = darkenHex(safeHex, 0.82);
   const { r, g, b } = hexToRgb(safeHex);
   return (
@@ -218,7 +220,7 @@ export function createPortalApiRouter({
 
   router.get(
     '/config',
-    publicRateLimiter,
+    catalogReadRateLimiter,
     asyncHandler(async (_req, res) => {
       const publicPricing = await pricingService.getPublicPricingConfig();
       res.status(200).json({
@@ -273,7 +275,9 @@ export function createPortalApiRouter({
     validate({ body: portalRecoverBodySchema }),
     asyncHandler(async (req, res) => {
       const result = await sessionService.recoverPaidAccess(req.body);
-      if (result.sessionId || result.id || result.transactionId) {
+      // Only mint a portal credential cookie when ownership was proven by a verified M-Pesa receipt
+      // (never on a bare phone + MAC lookup, which can be spoofed on open Wi-Fi).
+      if (result.credentialsVerified === true && (result.sessionId || result.id || result.transactionId)) {
         setPortalAccessCookie(req, res, {
           macAddress: req.body.macAddress,
           sessionId: result.sessionId || result.id || null,
@@ -386,7 +390,22 @@ export function createPortalPageRouter({
   isProd = config.isProd,
 } = {}) {
   const router = Router();
+  const mergedBranding = Object.freeze({
+    ...config.portal,
+    ...portalConfig,
+  });
+  const accentOverrideCss = buildAccentOverrideCss(portalConfig.accentColor);
   let cachedCss = null;
+
+  // Preload portal.css once at startup in production to eliminate per-request disk I/O.
+  if (isProd) {
+    try {
+      const baseCss = fsSync.readFileSync(PORTAL_CSS_PATH, 'utf8');
+      cachedCss = `${baseCss}\n${accentOverrideCss}`;
+    } catch {
+      cachedCss = null;
+    }
+  }
 
   router.get(
     '/',
@@ -421,10 +440,7 @@ export function createPortalPageRouter({
       const validTx = UUID_RE.test(rawTx) ? rawTx : '';
 
       const html = renderPortalHtml({
-        branding: {
-          ...config.portal,
-          ...portalConfig,
-        },
+        branding: mergedBranding,
         stkTimeoutMs: mpesaConfig.stkPendingTimeoutMs,
         redirect: {
           mac: normalizedMac || '',
@@ -448,7 +464,7 @@ export function createPortalPageRouter({
     asyncHandler(async (_req, res) => {
       if (!cachedCss || !isProd) {
         const baseCss = await fs.readFile(PORTAL_CSS_PATH, 'utf8');
-        cachedCss = `${baseCss}\n${buildAccentOverrideCss(portalConfig.accentColor)}`;
+        cachedCss = `${baseCss}\n${accentOverrideCss}`;
       }
       res.setHeader('Content-Type', 'text/css; charset=utf-8');
       res.setHeader('Cache-Control', isProd ? 'public, max-age=600' : 'no-cache');

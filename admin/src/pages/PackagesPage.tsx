@@ -44,6 +44,17 @@ function formatSpeed(kbps: number) {
   return `${kbps} Kbps`;
 }
 
+function formatSpeedPair(downKbps: number, upKbps: number) {
+  if (downKbps >= 1024 && upKbps >= 1024) {
+    const d = downKbps / 1024;
+    const u = upKbps / 1024;
+    const ds = Number.isInteger(d) ? d : d.toFixed(1);
+    const us = Number.isInteger(u) ? u : u.toFixed(1);
+    return `${ds} / ${us} Mbps`;
+  }
+  return `${formatSpeed(downKbps)} / ${formatSpeed(upKbps)}`;
+}
+
 function formatDuration(mins: number) {
   if (mins < 60) return `${mins} min`;
   if (mins % 1440 === 0) return `${mins / 1440}d`;
@@ -58,6 +69,7 @@ export function PackagesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AdminPackagePricing | null>(null);
   const [form, setForm] = useState<PackageFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const packagesQuery = useQuery<AdminPackagePricing[]>({
     queryKey: ['admin', 'packages'],
@@ -92,6 +104,7 @@ export function PackagesPage() {
       });
     },
     onSuccess: () => {
+      setFormError(null);
       notify({
         title: editing ? 'Package updated' : 'Package created',
         description: 'Changes are live for new customer purchases.',
@@ -103,9 +116,11 @@ export function PackagesPage() {
       void queryClient.invalidateQueries({ queryKey: ['admin-pricing'] });
     },
     onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : 'Check package fields and try again.';
+      setFormError(msg);
       notify({
         title: 'Save failed',
-        description: err instanceof ApiError ? err.message : 'Check package fields and try again.',
+        description: msg,
         variant: 'error',
       });
     },
@@ -132,12 +147,14 @@ export function PackagesPage() {
 
   const openCreate = () => {
     setEditing(null);
+    setFormError(null);
     setForm(EMPTY_FORM);
     setModalOpen(true);
   };
 
   const openEdit = (pkg: AdminPackagePricing) => {
     setEditing(pkg);
+    setFormError(null);
     setForm({
       code: pkg.code,
       name: pkg.name,
@@ -163,7 +180,7 @@ export function PackagesPage() {
         <div>
           <h1>Packages</h1>
           <p className="muted">
-            Create, edit, and activate/deactivate prepaid WiFi plans. Packages are never hard-deleted so financial history stays intact.
+            Prepaid Wi-Fi plans, bandwidth limits, and active catalog status.
           </p>
         </div>
         <div className="page-actions">
@@ -183,19 +200,23 @@ export function PackagesPage() {
         </div>
       </div>
 
-      <section className="card section-card">
-        {packagesQuery.isLoading ? (
-          <div className="card-body">
-            <div className="skeleton-card" aria-hidden="true" />
-          </div>
-        ) : packagesQuery.isError ? (
+      {packagesQuery.isLoading ? (
+        <section className="pkg-admin-grid" aria-label="Loading packages">
+          {Array.from({ length: 4 }, (_, i) => (
+            <div key={i} className="card skeleton-card" aria-hidden="true" />
+          ))}
+        </section>
+      ) : packagesQuery.isError ? (
+        <section className="card section-card">
           <div className="card-body">
             <div className="alert alert-error" role="alert">
               <AlertCircle size={16} aria-hidden="true" />{' '}
               {packagesQuery.error instanceof ApiError ? packagesQuery.error.message : 'Failed to load packages.'}
             </div>
           </div>
-        ) : packages.length === 0 ? (
+        </section>
+      ) : packages.length === 0 ? (
+        <section className="card section-card">
           <div className="empty-state">
             <div className="empty-icon-wrap">
               <Package size={22} aria-hidden="true" />
@@ -203,73 +224,85 @@ export function PackagesPage() {
             <h4>No packages configured</h4>
             <p className="muted">Create your first WiFi plan to display on the captive portal.</p>
           </div>
-        ) : (
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Code / Name</th>
-                  <th>Price</th>
-                  <th>Duration</th>
-                  <th>Router Speed</th>
-                  <th>Data Cap</th>
-                  <th>Devices</th>
-                  <th>Router Profile</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {packages.map((pkg) => (
-                  <tr key={pkg.id}>
-                    <td>
-                      <strong>{pkg.name}</strong>
-                      <div className="muted mono">{pkg.code}</div>
-                    </td>
-                    <td className="mono">
-                      <strong>KES {pkg.priceKes}</strong>
-                      <div className="muted">{pkg.pricingMode}</div>
-                    </td>
-                    <td>{formatDuration(pkg.durationMinutes)}</td>
-                    <td className="mono">
-                      {formatSpeed(pkg.downloadSpeedKbps)} / {formatSpeed(pkg.uploadSpeedKbps)}
-                    </td>
-                    <td>{pkg.dataLimitMb ? `${pkg.dataLimitMb} MB` : 'Unlimited'}</td>
-                    <td>{pkg.maxDevices}</td>
-                    <td className="mono">{pkg.routerProfileName}</td>
-                    <td>
-                      <span className={`pill ${pkg.isActive ? 'pill-active' : 'pill-expired'}`}>
-                        {pkg.isActive ? 'ACTIVE' : 'INACTIVE'}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          onClick={() => openEdit(pkg)}
-                        >
-                          <Edit3 size={14} aria-hidden="true" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-secondary btn-sm"
-                          disabled={toggleActiveMutation.isPending}
-                          onClick={() => toggleActiveMutation.mutate(pkg)}
-                        >
-                          <Power size={14} aria-hidden="true" />
-                          <span>{pkg.isActive ? 'Deactivate' : 'Activate'}</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+        </section>
+      ) : (
+        <section className="pkg-admin-grid" aria-label="WiFi packages">
+          {packages.map((pkg) => (
+            <article
+              key={pkg.id}
+              className={`card pkg-admin-card${pkg.isActive ? '' : ' inactive'}`}
+            >
+              <div className="pkg-admin-head">
+                <div className="pkg-admin-title">
+                  <h3>{pkg.name}</h3>
+                  <div className="muted mono">{pkg.code}</div>
+                </div>
+                <span className={`pill ${pkg.isActive ? 'pill-active' : 'pill-expired'}`}>
+                  {pkg.isActive ? 'ACTIVE' : 'INACTIVE'}
+                </span>
+              </div>
+
+              {pkg.description && <p className="pkg-admin-desc">{pkg.description}</p>}
+
+              <div className="pkg-admin-specs">
+                <div className="pkg-admin-spec-row">
+                  <span>Duration</span>
+                  <strong>{formatDuration(pkg.durationMinutes)}</strong>
+                </div>
+                <div className="pkg-admin-spec-row">
+                  <span>Speed</span>
+                  <strong className="mono">
+                    {formatSpeedPair(pkg.downloadSpeedKbps, pkg.uploadSpeedKbps)}
+                  </strong>
+                </div>
+                <div className="pkg-admin-spec-row">
+                  <span>Data Cap</span>
+                  <strong>{pkg.dataLimitMb ? `${pkg.dataLimitMb} MB` : 'Unlimited'}</strong>
+                </div>
+                <div className="pkg-admin-spec-row">
+                  <span>Max Devices</span>
+                  <strong>
+                    {pkg.maxDevices} {pkg.maxDevices === 1 ? 'device' : 'devices'}
+                  </strong>
+                </div>
+                <div className="pkg-admin-spec-row">
+                  <span>Profile</span>
+                  <strong className="mono">{pkg.routerProfileName}</strong>
+                </div>
+              </div>
+
+              <div className="pkg-admin-footer">
+                <div className="pkg-admin-price-row">
+                  <strong className="pkg-admin-price">
+                    <span className="pkg-admin-currency">KES</span>
+                    <span>{pkg.priceKes.toLocaleString()}</span>
+                  </strong>
+                  <span className="pkg-admin-mode">{pkg.pricingMode}</span>
+                </div>
+                <div className="pkg-admin-actions">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openEdit(pkg)}
+                  >
+                    <Edit3 size={14} aria-hidden="true" />
+                    <span>Edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={toggleActiveMutation.isPending}
+                    onClick={() => toggleActiveMutation.mutate(pkg)}
+                  >
+                    <Power size={14} aria-hidden="true" />
+                    <span>{pkg.isActive ? 'Deactivate' : 'Activate'}</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </section>
+      )}
 
       {/* Create / Edit Package Modal */}
       <Dialog.Root open={modalOpen} onOpenChange={setModalOpen}>
@@ -288,137 +321,165 @@ export function PackagesPage() {
               className="form-stack"
               onSubmit={(e) => {
                 e.preventDefault();
+                setFormError(null);
                 saveMutation.mutate();
               }}
             >
-              <div className="form-grid-2">
-                {!editing && (
+              {formError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={16} aria-hidden="true" /> {formError}
+                </div>
+              )}
+
+              <div className="form-section">
+                <h3 className="form-section-title">Plan Identity &amp; Pricing</h3>
+                <div className="form-grid-2">
+                  {!editing && (
+                    <div className="field">
+                      <label htmlFor="pkg-code">Package Code</label>
+                      <input
+                        id="pkg-code"
+                        type="text"
+                        required
+                        placeholder="e.g. 6HR"
+                        value={form.code}
+                        onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                      />
+                      <span className="field-hint">Unique uppercase SKU (immutable after creation).</span>
+                    </div>
+                  )}
                   <div className="field">
-                    <label htmlFor="pkg-code">Package Code</label>
+                    <label htmlFor="pkg-name">Display Name</label>
                     <input
-                      id="pkg-code"
+                      id="pkg-name"
                       type="text"
                       required
-                      placeholder="e.g. 6HR"
-                      value={form.code}
-                      onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.toUpperCase() }))}
+                      placeholder="e.g. 6 Hours Stream Pass"
+                      value={form.name}
+                      onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                     />
                   </div>
-                )}
-                <div className="field">
-                  <label htmlFor="pkg-name">Display Name</label>
-                  <input
-                    id="pkg-name"
-                    type="text"
-                    required
-                    placeholder="e.g. 6 Hours Stream Pass"
-                    value={form.name}
-                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-price">Price (KES, whole integer)</label>
-                  <input
-                    id="pkg-price"
-                    type="number"
-                    min={1}
-                    required
-                    value={form.priceKes}
-                    onChange={(e) => setForm((f) => ({ ...f, priceKes: parseInt(e.target.value, 10) || 1 }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-duration">Duration (Minutes)</label>
-                  <input
-                    id="pkg-duration"
-                    type="number"
-                    min={1}
-                    required
-                    value={form.durationMinutes}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, durationMinutes: parseInt(e.target.value, 10) || 1 }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-down">Download Speed (Kbps)</label>
-                  <input
-                    id="pkg-down"
-                    type="number"
-                    min={64}
-                    required
-                    value={form.downloadSpeedKbps}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, downloadSpeedKbps: parseInt(e.target.value, 10) || 64 }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-up">Upload Speed (Kbps)</label>
-                  <input
-                    id="pkg-up"
-                    type="number"
-                    min={64}
-                    required
-                    value={form.uploadSpeedKbps}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, uploadSpeedKbps: parseInt(e.target.value, 10) || 64 }))
-                    }
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-data">Data Cap (MB, blank = unlimited)</label>
-                  <input
-                    id="pkg-data"
-                    type="number"
-                    min={1}
-                    placeholder="Unlimited"
-                    value={form.dataLimitMb}
-                    onChange={(e) => setForm((f) => ({ ...f, dataLimitMb: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-devices">Max Devices (shared-users)</label>
-                  <input
-                    id="pkg-devices"
-                    type="number"
-                    min={1}
-                    max={20}
-                    required
-                    value={form.maxDevices}
-                    onChange={(e) => setForm((f) => ({ ...f, maxDevices: parseInt(e.target.value, 10) || 1 }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-profile">MikroTik Profile Name</label>
-                  <input
-                    id="pkg-profile"
-                    type="text"
-                    required
-                    value={form.routerProfileName}
-                    onChange={(e) => setForm((f) => ({ ...f, routerProfileName: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="pkg-sort">Sort Order</label>
-                  <input
-                    id="pkg-sort"
-                    type="number"
-                    min={0}
-                    value={form.sortOrder}
-                    onChange={(e) => setForm((f) => ({ ...f, sortOrder: parseInt(e.target.value, 10) || 0 }))}
-                  />
+                  <div className="field">
+                    <label htmlFor="pkg-price">Price (KES, whole integer)</label>
+                    <input
+                      id="pkg-price"
+                      type="number"
+                      min={1}
+                      required
+                      value={form.priceKes}
+                      onChange={(e) => setForm((f) => ({ ...f, priceKes: parseInt(e.target.value, 10) || 1 }))}
+                    />
+                    <span className="field-hint">Whole KES charged via M-Pesa STK Push.</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pkg-duration">Duration (Minutes)</label>
+                    <input
+                      id="pkg-duration"
+                      type="number"
+                      min={1}
+                      required
+                      value={form.durationMinutes}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, durationMinutes: parseInt(e.target.value, 10) || 1 }))
+                      }
+                    />
+                    <span className="field-hint">Displays as {formatDuration(form.durationMinutes)} on the portal.</span>
+                  </div>
                 </div>
               </div>
-              <div className="field">
-                <label htmlFor="pkg-desc">Description</label>
-                <input
-                  id="pkg-desc"
-                  type="text"
-                  maxLength={500}
-                  value={form.description}
-                  onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
-                />
+
+              <div className="form-section">
+                <h3 className="form-section-title">Bandwidth, Quota &amp; Device Limits</h3>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="pkg-down">Download Speed (Kbps)</label>
+                    <input
+                      id="pkg-down"
+                      type="number"
+                      min={64}
+                      required
+                      value={form.downloadSpeedKbps}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, downloadSpeedKbps: parseInt(e.target.value, 10) || 64 }))
+                      }
+                    />
+                    <span className="field-hint">Enforced as {formatSpeed(form.downloadSpeedKbps)} downstream.</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pkg-up">Upload Speed (Kbps)</label>
+                    <input
+                      id="pkg-up"
+                      type="number"
+                      min={64}
+                      required
+                      value={form.uploadSpeedKbps}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, uploadSpeedKbps: parseInt(e.target.value, 10) || 64 }))
+                      }
+                    />
+                    <span className="field-hint">Enforced as {formatSpeed(form.uploadSpeedKbps)} upstream.</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pkg-data">Data Cap (MB, blank = unlimited)</label>
+                    <input
+                      id="pkg-data"
+                      type="number"
+                      min={1}
+                      placeholder="Unlimited"
+                      value={form.dataLimitMb}
+                      onChange={(e) => setForm((f) => ({ ...f, dataLimitMb: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pkg-devices">Max Devices (shared-users)</label>
+                    <input
+                      id="pkg-devices"
+                      type="number"
+                      min={1}
+                      max={20}
+                      required
+                      value={form.maxDevices}
+                      onChange={(e) => setForm((f) => ({ ...f, maxDevices: parseInt(e.target.value, 10) || 1 }))}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="form-section">
+                <h3 className="form-section-title">Router Profile &amp; Catalog Display</h3>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="pkg-profile">MikroTik Profile Name</label>
+                    <input
+                      id="pkg-profile"
+                      type="text"
+                      required
+                      value={form.routerProfileName}
+                      onChange={(e) => setForm((f) => ({ ...f, routerProfileName: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="pkg-sort">Sort Order</label>
+                    <input
+                      id="pkg-sort"
+                      type="number"
+                      min={0}
+                      value={form.sortOrder}
+                      onChange={(e) => setForm((f) => ({ ...f, sortOrder: parseInt(e.target.value, 10) || 0 }))}
+                    />
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="pkg-desc">Description</label>
+                  <input
+                    id="pkg-desc"
+                    type="text"
+                    maxLength={500}
+                    placeholder="Optional internal or catalog summary"
+                    value={form.description}
+                    onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
+                  />
+                </div>
               </div>
 
               <div className="modal-actions">

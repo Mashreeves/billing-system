@@ -94,7 +94,7 @@ export function LoginPage() {
           </div>
           <div>
             <h1>WiFi Billing Admin</h1>
-            <p className="muted">Sign in with your operator account</p>
+            <p className="muted">Sign in to your operator account.</p>
           </div>
         </div>
 

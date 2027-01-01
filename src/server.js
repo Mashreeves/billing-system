@@ -103,6 +103,16 @@ async function start() {
       },
       'WiFi billing API server listening',
     );
+
+    if (config.nodeEnv === 'development') {
+      const baseUrl = `http://localhost:${config.port}`;
+      console.log(
+        `\nLocal URLs:\n` +
+          `  Portal:  ${baseUrl}\n` +
+          `  Admin:   ${baseUrl}/admin\n` +
+          `  Health:  ${baseUrl}/health\n`,
+      );
+    }
   };
 
   // Omitting host for wildcard binds ("0.0.0.0" / "::") lets Node bind dual-stack on

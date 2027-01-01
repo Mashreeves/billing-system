@@ -9,6 +9,7 @@ import { LoginPage, sanitizeInternalPath } from '../pages/LoginPage';
 import { NotificationsPage } from '../pages/NotificationsPage';
 import { TetherPage } from '../pages/TetherPage';
 import { NeedsAttentionPage } from '../pages/NeedsAttentionPage';
+import { RoutersPage } from '../pages/RoutersPage';
 import { VouchersPage } from '../pages/VouchersPage';
 
 // Mock useAuth & useAdminLive cleanly for isolated component tests
@@ -404,6 +405,138 @@ describe('Admin Component Tests (Stage G)', () => {
           body: JSON.stringify({ reason: 'Refund processed by operator' }),
         }),
       );
+    });
+  });
+
+  it('RoutersPage: supports radius driver, nasIdentifier, siteId, and write-only radiusSecret without displaying secrets', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/admin/routers' && init?.method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              id: 'r-new-1',
+              name: 'Westlands RADIUS',
+              nasIdentifier: 'site-westlands-01',
+              siteId: 'westlands',
+              driver: 'radius',
+              host: '10.10.0.2',
+              port: 3799,
+              username: null,
+              hasPassword: false,
+              hasRadiusSecret: true,
+              useTls: false,
+              hotspotServer: 'all',
+              location: 'Westlands',
+              isActive: true,
+              status: 'ONLINE',
+              identity: 'site-westlands-01',
+              latencyMs: 3,
+              activeUsersCount: 0,
+              profilesCount: 0,
+              lastCheckedAt: new Date().toISOString(),
+              lastError: null,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/admin/routers') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: 'r-rad-1',
+                name: 'Kilimani RADIUS NAS',
+                nasIdentifier: 'site-kilimani-01',
+                siteId: 'kilimani',
+                driver: 'radius',
+                host: '10.10.0.3',
+                port: 3799,
+                username: null,
+                hasPassword: false,
+                hasRadiusSecret: true,
+                useTls: false,
+                hotspotServer: 'all',
+                location: 'Kilimani Plaza',
+                isActive: true,
+                status: 'ONLINE',
+                identity: 'site-kilimani-01',
+                latencyMs: 4,
+                activeUsersCount: 12,
+                profilesCount: 0,
+                lastCheckedAt: new Date().toISOString(),
+                lastError: null,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    renderWithProviders(<RoutersPage />);
+
+    expect(await screen.findByText('Kilimani RADIUS NAS')).toBeInTheDocument();
+    expect(screen.getByText(/NAS: site-kilimani-01/)).toBeInTheDocument();
+    expect(screen.getByText(/Site: kilimani/)).toBeInTheDocument();
+    expect(screen.getByText(/RADIUS secret encrypted/)).toBeInTheDocument();
+
+    // Edit existing RADIUS router: radiusSecret input must stay blank & masked (write-only)
+    fireEvent.click(screen.getByRole('button', { name: /Edit/i }));
+    const editSecretInput = (await screen.findByLabelText(/RADIUS Shared Secret/i)) as HTMLInputElement;
+    expect(editSecretInput.type).toBe('password');
+    expect(editSecretInput.value).toBe('');
+    expect(editSecretInput.placeholder).toContain('unchanged');
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+
+    // Add new RADIUS router with nasIdentifier, siteId, and write-only radiusSecret
+    fireEvent.click(screen.getByRole('button', { name: /Add Router/i }));
+    fireEvent.change(await screen.findByLabelText(/Router Name/i), {
+      target: { value: 'Westlands RADIUS' },
+    });
+    fireEvent.change(screen.getByLabelText(/^Driver$/i), { target: { value: 'radius' } });
+    fireEvent.change(screen.getByLabelText(/NAS Identifier/i), {
+      target: { value: 'site-westlands-01' },
+    });
+    fireEvent.change(screen.getByLabelText(/Site ID/i), { target: { value: 'westlands' } });
+    fireEvent.change(screen.getByLabelText(/Host \/ WireGuard NAS IP/i), {
+      target: { value: '10.10.0.2' },
+    });
+    fireEvent.change(screen.getByLabelText(/RADIUS Shared Secret/i), {
+      target: { value: 'StrongRadSecret2027!' },
+    });
+
+    const submitButtons = screen.getAllByRole('button', { name: /Add Router/i });
+    fireEvent.click(submitButtons[submitButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/admin/routers',
+        expect.objectContaining({
+          method: 'POST',
+          body: expect.stringContaining('"driver":"radius"'),
+        }),
+      );
+      const postCall = fetchMock.mock.calls.find(
+        (c) => c[0] === '/api/admin/routers' && c[1]?.method === 'POST',
+      );
+      const parsedBody = JSON.parse(String(postCall?.[1]?.body || '{}'));
+      expect(parsedBody).toMatchObject({
+        name: 'Westlands RADIUS',
+        nasIdentifier: 'site-westlands-01',
+        siteId: 'westlands',
+        driver: 'radius',
+        host: '10.10.0.2',
+        port: 3799,
+        radiusSecret: 'StrongRadSecret2027!',
+      });
     });
   });
 });

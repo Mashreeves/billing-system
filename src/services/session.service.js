@@ -1028,6 +1028,9 @@ export function createSessionService({
     }
 
     const boundMac = session?.macAddress || transaction.macAddress;
+    // Ownership is cryptographically/privately proven only when a matching M-Pesa receipt code
+    // was supplied; a bare phone + MAC lookup must NEVER return plaintext routerLogin credentials.
+    const verifiedByReceipt = Boolean(mpesaReceiptNumber);
 
     // Same device MAC -> restore or trigger provisioning immediately without counting as a switch.
     if (boundMac === macAddress) {
@@ -1041,10 +1044,18 @@ export function createSessionService({
             evaluateSwitchEligibility(session, now),
             { showSpeedOnPortal },
           ),
-          routerLogin: {
-            username: session.routerUsername,
-            password: session.routerPassword,
-          },
+          hasRouterLogin: Boolean(session.routerUsername && session.routerPassword),
+          credentialsVerified: verifiedByReceipt,
+          ...(verifiedByReceipt
+            ? {
+                routerLogin: {
+                  username: session.routerUsername,
+                  password: session.routerPassword,
+                },
+              }
+            : {
+                verificationRequiredForRouterLogin: true,
+              }),
         };
       }
 
@@ -1070,11 +1081,12 @@ export function createSessionService({
       return {
         outcome: 'PROVISIONING',
         retryTriggered,
+        credentialsVerified: verifiedByReceipt,
         transactionId: transaction.id,
         sessionId: session?.id || null,
         status: 'PROVISIONING',
         macAddress,
-        mpesaReceiptNumber: transaction.mpesaReceiptNumber,
+        mpesaReceiptNumber: verifiedByReceipt ? transaction.mpesaReceiptNumber : null,
         package: projectPublicPackage(transaction.package, { showSpeedOnPortal }),
       };
     }
@@ -1533,27 +1545,14 @@ export function createSessionService({
   }
 
   /**
-   * Re-bind an active paid session to a device's current MAC/IP after MAC randomization
-   * or DHCP lease changes. Requires the private M-Pesa receipt number to prevent session hijacking.
+   * Legacy reconnect entry point. Strictly delegated through recoverPaidAccess() so
+   * cross-MAC device moves can NEVER bypass R1 SMS OTP verification, switch limits,
+   * or device-switch cooldowns.
    */
   async function reconnectSession({ mpesaReceiptNumber, phone = null, macAddress, ipAddress = null }) {
     const transaction = await prismaClient.transaction.findUnique({
       where: { mpesaReceiptNumber },
-      include: {
-        package: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            durationMinutes: true,
-            downloadSpeedKbps: true,
-            uploadSpeedKbps: true,
-            dataLimitMb: true,
-            maxDevices: true,
-          },
-        },
-        session: true,
-      },
+      select: { id: true, phone: true },
     });
 
     if (!transaction) {
@@ -1564,115 +1563,11 @@ export function createSessionService({
       throw new ForbiddenError('Phone number does not match the M-Pesa receipt');
     }
 
-    if (transaction.status !== 'PAID' || !transaction.session) {
-      throw new ConflictError('This payment does not have an active WiFi session');
-    }
-
-    const session = transaction.session;
-    const now = new Date();
-
-    if (session.status === 'EXPIRED' || session.status === 'REVOKED') {
-      throw new ConflictError('This WiFi session has already expired or been revoked');
-    }
-
-    if (session.status === 'PROVISIONING') {
-      const oldMac = session.macAddress;
-      await prismaClient.session.update({
-        where: { id: session.id },
-        data: {
-          macAddress,
-          ...(ipAddress ? { ipAddress } : {}),
-        },
-      });
-
-      if (oldMac !== macAddress) {
-        await recordSwitchAudit({
-          sessionId: session.id,
-          transactionId: transaction.id,
-          phone: transaction.phone,
-          fromMacAddress: oldMac,
-          toMacAddress: macAddress,
-          ipAddress,
-          verificationMethod: 'receipt_reconnect',
-          reason: 'receipt_reconnect',
-        });
-      }
-
-      await queues.enqueueProvisionSession({
-        sessionId: session.id,
-        transactionId: transaction.id,
-      });
-
-      const showSpeedOnPortal = await getShowSpeed();
-      return {
-        ...formatPublicSession({ ...session, macAddress, package: transaction.package }, now, null, {
-          showSpeedOnPortal,
-        }),
-        loggedInImmediately: false,
-      };
-    }
-
-    if (session.expiresAt && isSessionTimeExpired(session, now, effectiveGraceSeconds())) {
-      await expireSession(session, { reason: 'TIME_EXPIRED', now });
-      throw new ConflictError('This WiFi session has expired');
-    }
-
-    const oldMacAddress = session.macAddress;
-    const targetRouter = await resolveSessionRouter(session.routerId);
-    const routerResult = await targetRouter.updateDeviceBinding({
-      routerUserId: session.routerUserId,
-      username: session.routerUsername,
-      password: session.routerPassword,
-      oldMacAddress,
-      newMacAddress: macAddress,
+    return recoverPaidAccess({
+      mpesaReceiptNumber,
+      macAddress,
       ipAddress,
     });
-
-    const macChanged = oldMacAddress !== macAddress;
-    const updatedSession = await prismaClient.session.update({
-      where: { id: session.id },
-      data: {
-        macAddress,
-        ipAddress: ipAddress ?? session.ipAddress,
-        routerUserId: routerResult.routerUserId ?? session.routerUserId,
-        ...(macChanged ? { switchCount: (session.switchCount || 0) + 1, lastSwitchedAt: now } : {}),
-      },
-    });
-
-    if (macChanged) {
-      await recordSwitchAudit({
-        sessionId: session.id,
-        transactionId: transaction.id,
-        phone: transaction.phone,
-        fromMacAddress: oldMacAddress,
-        toMacAddress: macAddress,
-        ipAddress,
-        verificationMethod: 'receipt_reconnect',
-        reason: 'receipt_reconnect',
-      });
-    }
-
-    // Update customer's last known MAC (best-effort) so portal recognition stays fresh.
-    try {
-      await prismaClient.customer.update({
-        where: { id: transaction.customerId },
-        data: { lastMacAddress: macAddress },
-      });
-    } catch (error) {
-      log.warn({ err: error, customerId: transaction.customerId }, 'Failed to update customer lastMacAddress');
-    }
-
-    const showSpeedOnPortal = await getShowSpeed();
-    return {
-      ...formatPublicSession({ ...updatedSession, package: transaction.package }, now, null, {
-        showSpeedOnPortal,
-      }),
-      loggedInImmediately: Boolean(routerResult.loggedInImmediately),
-      routerLogin: {
-        username: session.routerUsername,
-        password: session.routerPassword,
-      },
-    };
   }
 
   async function revokeSession(sessionId, { reason = null } = {}) {

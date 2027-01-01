@@ -9,6 +9,7 @@ process.env.ENABLE_WORKERS = 'false';
 
 const { createApp } = await import('../src/app.js');
 const { loadConfig } = await import('../src/config/index.js');
+const { signPortalAccessToken } = await import('../src/lib/portalToken.js');
 const { prisma } = await import('../src/lib/prisma.js');
 const {
   VOUCHER_ALPHABET,
@@ -447,10 +448,34 @@ describe('Stage A: Post-Payment Vouchers, Cryptographic Generation, Uniform Rede
       expect(row.message).toContain(`••••-••••-${v.codeLast4}`);
     }
 
-    // One-time reveal endpoint returns code ONCE on first call, and null on every subsequent call
-    const reveal1 = await fetch(`${baseUrl}/api/vouchers/reveal`, {
+    // Unauthenticated reveal request without wifi_portal_access cookie is rejected with 401
+    const unauthReveal = await fetch(`${baseUrl}/api/vouchers/reveal`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ transactionId: init.transactionId, mac }),
+    });
+    expect(unauthReveal.status).toBe(401);
+
+    // Mismatched portal cookie (wrong transactionId) is rejected with 403
+    const wrongTxCookie = `wifi_portal_access=${signPortalAccessToken({
+      macAddress: mac,
+      transactionId: crypto.randomUUID(),
+    })}`;
+    const wrongTxReveal = await fetch(`${baseUrl}/api/vouchers/reveal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: wrongTxCookie },
+      body: JSON.stringify({ transactionId: init.transactionId, mac }),
+    });
+    expect(wrongTxReveal.status).toBe(403);
+
+    // One-time reveal endpoint with valid bound wifi_portal_access cookie returns code ONCE, then null
+    const validRevealCookie = `wifi_portal_access=${signPortalAccessToken({
+      macAddress: mac,
+      transactionId: init.transactionId,
+    })}`;
+    const reveal1 = await fetch(`${baseUrl}/api/vouchers/reveal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: validRevealCookie },
       body: JSON.stringify({ transactionId: init.transactionId, mac }),
     });
     expect(reveal1.status).toBe(200);
@@ -460,7 +485,7 @@ describe('Stage A: Post-Payment Vouchers, Cryptographic Generation, Uniform Rede
 
     const reveal2 = await fetch(`${baseUrl}/api/vouchers/reveal`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: validRevealCookie },
       body: JSON.stringify({ transactionId: init.transactionId, mac }),
     });
     expect(reveal2.status).toBe(200);

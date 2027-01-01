@@ -16,24 +16,32 @@ import type { AdminRouterRow, ApiEnvelope } from '../types/api';
 
 interface RouterFormState {
   name: string;
-  driver: 'mock' | 'mikrotik';
+  nasIdentifier: string;
+  siteId: string;
+  driver: 'mock' | 'mikrotik' | 'radius';
   host: string;
   port: number;
   username: string;
   password: string;
+  radiusSecret: string;
   useTls: boolean;
   hotspotServer: string;
   location: string;
   isActive: boolean;
 }
 
+const SLUG_PATTERN = /^[A-Za-z0-9._-]+$/;
+
 const EMPTY_FORM: RouterFormState = {
   name: '',
+  nasIdentifier: '',
+  siteId: '',
   driver: 'mikrotik',
   host: '192.168.88.1',
   port: 8728,
   username: 'billing-api',
   password: '',
+  radiusSecret: '',
   useTls: false,
   hotspotServer: 'all',
   location: '',
@@ -57,6 +65,7 @@ export function RoutersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<AdminRouterRow | null>(null);
   const [form, setForm] = useState<RouterFormState>(EMPTY_FORM);
+  const [formError, setFormError] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
 
   const routersQuery = useQuery<AdminRouterRow[]>({
@@ -69,13 +78,32 @@ export function RoutersPage() {
 
   const saveMutation = useMutation({
     mutationFn: async () => {
+      const nasIdentifier = form.nasIdentifier.trim();
+      const siteId = form.siteId.trim();
+      const radiusSecret = form.radiusSecret.trim();
+
+      if (nasIdentifier && !SLUG_PATTERN.test(nasIdentifier)) {
+        throw new Error('NAS Identifier may contain only letters, numbers, dots, underscores, and hyphens.');
+      }
+      if (siteId && !SLUG_PATTERN.test(siteId)) {
+        throw new Error('Site ID may contain only letters, numbers, dots, underscores, and hyphens.');
+      }
+      if (form.driver === 'radius' && !editing && !radiusSecret) {
+        throw new Error('RADIUS Shared Secret is required when adding a FreeRADIUS router.');
+      }
+      if (radiusSecret && radiusSecret.length < 8) {
+        throw new Error('RADIUS Shared Secret must be at least 8 characters long.');
+      }
+
       const payload: Record<string, unknown> = {
         name: form.name.trim(),
+        nasIdentifier: nasIdentifier || null,
+        siteId: siteId || null,
         driver: form.driver,
         host: form.host.trim(),
         port: Number(form.port),
         username: form.username.trim() || null,
-        useTls: form.useTls,
+        useTls: form.driver === 'mikrotik' ? form.useTls : false,
         hotspotServer: form.hotspotServer.trim() || 'all',
         location: form.location.trim() || null,
         isActive: form.isActive,
@@ -83,15 +111,22 @@ export function RoutersPage() {
       if (form.password.trim()) {
         payload.password = form.password;
       }
+      if (radiusSecret) {
+        payload.radiusSecret = radiusSecret;
+      }
       if (editing) {
         return apiRequest(`/api/admin/routers/${editing.id}`, { method: 'PATCH', body: payload });
       }
       return apiRequest('/api/admin/routers', { method: 'POST', body: payload });
     },
     onSuccess: () => {
+      setFormError(null);
       notify({
         title: editing ? 'Router updated' : 'Router added',
-        description: 'Credentials are stored encrypted (AES-256-GCM) and never returned by the API.',
+        description:
+          form.driver === 'radius'
+            ? 'RADIUS secret stored encrypted (AES-256-GCM) and synced with FreeRADIUS nas table.'
+            : 'Credentials are stored encrypted (AES-256-GCM) and never returned by the API.',
         variant: 'success',
       });
       setModalOpen(false);
@@ -100,9 +135,16 @@ export function RoutersPage() {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'overview'] });
     },
     onError: (err) => {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Check router details and try again.';
+      setFormError(msg);
       notify({
         title: 'Save failed',
-        description: err instanceof ApiError ? err.message : 'Check router details and try again.',
+        description: msg,
         variant: 'error',
       });
     },
@@ -143,25 +185,47 @@ export function RoutersPage() {
 
   const openCreate = () => {
     setEditing(null);
+    setFormError(null);
     setForm(EMPTY_FORM);
     setModalOpen(true);
   };
 
   const openEdit = (r: AdminRouterRow) => {
     setEditing(r);
+    setFormError(null);
     setForm({
       name: r.name,
+      nasIdentifier: r.nasIdentifier || '',
+      siteId: r.siteId || '',
       driver: r.driver,
       host: r.host,
       port: r.port,
       username: r.username || '',
       password: '',
+      radiusSecret: '',
       useTls: r.useTls,
       hotspotServer: r.hotspotServer,
       location: r.location || '',
       isActive: r.isActive,
     });
     setModalOpen(true);
+  };
+
+  const handleDriverChange = (nextDriver: 'mock' | 'mikrotik' | 'radius') => {
+    setForm((f) => {
+      let nextPort = f.port;
+      if (nextDriver === 'radius' && (f.port === 8728 || f.port === 8729)) {
+        nextPort = 3799;
+      } else if (nextDriver === 'mikrotik' && f.port === 3799) {
+        nextPort = f.useTls ? 8729 : 8728;
+      }
+      return {
+        ...f,
+        driver: nextDriver,
+        port: nextPort,
+        useTls: nextDriver === 'mikrotik' ? f.useTls : false,
+      };
+    });
   };
 
   const routers = routersQuery.data ?? [];
@@ -172,7 +236,7 @@ export function RoutersPage() {
         <div>
           <h1>Routers</h1>
           <p className="muted">
-            Manage MikroTik and mock routers with encrypted credentials and live connectivity checks
+            MikroTik API, FreeRADIUS NAS, and multi-site routing endpoints.
           </p>
         </div>
         <div className="page-actions">
@@ -217,7 +281,7 @@ export function RoutersPage() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Name / Location</th>
+                  <th>Name / Site / NAS ID</th>
                   <th>Driver</th>
                   <th>Endpoint</th>
                   <th>Status</th>
@@ -230,14 +294,26 @@ export function RoutersPage() {
                 {routers.map((r) => (
                   <tr key={r.id}>
                     <td>
-                      <strong>{r.name}</strong>
-                      <div className="muted">{r.location || r.hotspotServer}</div>
+                      <strong>{r.name}</strong>{' '}
+                      {!r.isActive && <span className="pill pill-pending">INACTIVE</span>}
+                      <div className="muted">
+                        {r.location || r.hotspotServer}
+                        {r.nasIdentifier ? ` · NAS: ${r.nasIdentifier}` : ''}
+                        {r.siteId ? ` · Site: ${r.siteId}` : ''}
+                      </div>
                     </td>
                     <td className="mono">{r.driver}</td>
                     <td className="mono">
-                      {r.host}:{r.port} {r.useTls ? '(TLS)' : ''}
+                      {r.host}:{r.port}{' '}
+                      {r.driver === 'radius' ? '(CoA)' : r.useTls ? '(TLS)' : ''}
                       <div className="muted">
-                        {r.username || 'no user'} · {r.hasPassword ? 'password encrypted' : 'no password'}
+                        {r.driver === 'radius'
+                          ? r.hasRadiusSecret
+                            ? 'RADIUS secret encrypted'
+                            : 'no RADIUS secret'
+                          : `${r.username || 'no user'} · ${r.hasPassword ? 'password encrypted' : 'no password'}${
+                              r.hasRadiusSecret ? ' · RADIUS secret set' : ''
+                            }`}
                       </div>
                     </td>
                     <td>
@@ -260,7 +336,7 @@ export function RoutersPage() {
                       <div className="row-actions">
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className="btn btn-secondary btn-sm"
                           disabled={testingId === r.id}
                           onClick={() => testMutation.mutate(r.id)}
                         >
@@ -301,115 +377,215 @@ export function RoutersPage() {
               className="form-stack"
               onSubmit={(e) => {
                 e.preventDefault();
+                setFormError(null);
                 saveMutation.mutate();
               }}
             >
-              <div className="form-grid-2">
-                <div className="field">
-                  <label htmlFor="r-name">Router Name</label>
-                  <input
-                    id="r-name"
-                    type="text"
-                    required
-                    placeholder="e.g. Site A - Main MikroTik"
-                    value={form.name}
-                    onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-                  />
+              {formError && (
+                <div className="alert alert-error" role="alert">
+                  <AlertCircle size={16} aria-hidden="true" /> {formError}
                 </div>
-                <div className="field">
-                  <label htmlFor="r-driver">Driver</label>
-                  <select
-                    id="r-driver"
-                    className="inline-select"
-                    value={form.driver}
-                    onChange={(e) =>
-                      setForm((f) => ({
-                        ...f,
-                        driver: e.target.value === 'mock' ? 'mock' : 'mikrotik',
-                      }))
-                    }
-                  >
-                    <option value="mikrotik">mikrotik (RouterOS API)</option>
-                    <option value="mock">mock (Local Dev Simulator)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="r-host">Host / IP Address</label>
-                  <input
-                    id="r-host"
-                    type="text"
-                    required
-                    value={form.host}
-                    onChange={(e) => setForm((f) => ({ ...f, host: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="r-port">API Port (8728 plain / 8729 TLS)</label>
-                  <input
-                    id="r-port"
-                    type="number"
-                    min={1}
-                    max={65535}
-                    required
-                    value={form.port}
-                    onChange={(e) => setForm((f) => ({ ...f, port: parseInt(e.target.value, 10) || 8728 }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="r-user">API Username</label>
-                  <input
-                    id="r-user"
-                    type="text"
-                    value={form.username}
-                    onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="r-pass">
-                    API Password {editing ? '(leave blank to keep existing)' : '(encrypted at rest)'}
-                  </label>
-                  <input
-                    id="r-pass"
-                    type="password"
-                    autoComplete="new-password"
-                    placeholder={editing?.hasPassword ? '•••••••• (unchanged)' : 'Enter router password'}
-                    value={form.password}
-                    onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="r-hs">Hotspot Server</label>
-                  <input
-                    id="r-hs"
-                    type="text"
-                    required
-                    value={form.hotspotServer}
-                    onChange={(e) => setForm((f) => ({ ...f, hotspotServer: e.target.value }))}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="r-loc">Location</label>
-                  <input
-                    id="r-loc"
-                    type="text"
-                    placeholder="e.g. Westlands Block B"
-                    value={form.location}
-                    onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))}
-                  />
+              )}
+
+              <div className="form-section">
+                <h3 className="form-section-title">Site Identity &amp; Driver</h3>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="r-name">Router Name</label>
+                    <input
+                      id="r-name"
+                      type="text"
+                      required
+                      placeholder="e.g. Site A - Main MikroTik"
+                      value={form.name}
+                      onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-driver">Driver</label>
+                    <select
+                      id="r-driver"
+                      className="inline-select"
+                      value={form.driver}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        handleDriverChange(
+                          val === 'mock' ? 'mock' : val === 'radius' ? 'radius' : 'mikrotik',
+                        );
+                      }}
+                    >
+                      <option value="mikrotik">mikrotik (RouterOS API)</option>
+                      <option value="radius">radius (FreeRADIUS + CoA/PoD)</option>
+                      <option value="mock">mock (Local Dev Simulator)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-nas-id">NAS Identifier (nas_id slug)</label>
+                    <input
+                      id="r-nas-id"
+                      type="text"
+                      maxLength={64}
+                      pattern="[A-Za-z0-9._-]+"
+                      placeholder="e.g. site-westlands-01"
+                      value={form.nasIdentifier}
+                      onChange={(e) => setForm((f) => ({ ...f, nasIdentifier: e.target.value }))}
+                    />
+                    <span className="field-hint">Matches hotspot redirect <code>nas_id</code> for multi-site routing.</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-site-id">Site ID</label>
+                    <input
+                      id="r-site-id"
+                      type="text"
+                      maxLength={64}
+                      pattern="[A-Za-z0-9._-]+"
+                      placeholder="e.g. westlands"
+                      value={form.siteId}
+                      onChange={(e) => setForm((f) => ({ ...f, siteId: e.target.value }))}
+                    />
+                    <span className="field-hint">Optional regional grouping tag for reporting.</span>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-hs">Hotspot Server</label>
+                    <input
+                      id="r-hs"
+                      type="text"
+                      required
+                      value={form.hotspotServer}
+                      onChange={(e) => setForm((f) => ({ ...f, hotspotServer: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-loc">Location</label>
+                    <input
+                      id="r-loc"
+                      type="text"
+                      placeholder="e.g. Westlands Block B"
+                      value={form.location}
+                      onChange={(e) => setForm((f) => ({ ...f, location: e.target.value }))}
+                    />
+                  </div>
                 </div>
               </div>
 
-              <label className="toggle-card" htmlFor="r-tls">
+              <div className="form-section">
+                <h3 className="form-section-title">Network Endpoint &amp; Encrypted Credentials</h3>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="r-host">Host / WireGuard NAS IP</label>
+                    <input
+                      id="r-host"
+                      type="text"
+                      required
+                      placeholder={form.driver === 'radius' ? 'e.g. 10.10.0.2' : 'e.g. 192.168.88.1'}
+                      value={form.host}
+                      onChange={(e) => setForm((f) => ({ ...f, host: e.target.value }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="r-port">
+                      {form.driver === 'radius'
+                        ? 'CoA / PoD UDP Port (default 3799)'
+                        : 'API Port (8728 plain / 8729 TLS)'}
+                    </label>
+                    <input
+                      id="r-port"
+                      type="number"
+                      min={1}
+                      max={65535}
+                      required
+                      value={form.port}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          port: parseInt(e.target.value, 10) || (f.driver === 'radius' ? 3799 : 8728),
+                        }))
+                      }
+                    />
+                  </div>
+                  {form.driver !== 'radius' && (
+                    <>
+                      <div className="field">
+                        <label htmlFor="r-user">API Username</label>
+                        <input
+                          id="r-user"
+                          type="text"
+                          value={form.username}
+                          onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="r-pass">
+                          API Password {editing ? '(leave blank to keep existing)' : '(encrypted at rest)'}
+                        </label>
+                        <input
+                          id="r-pass"
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={editing?.hasPassword ? '•••••••• (unchanged)' : 'Enter router password'}
+                          value={form.password}
+                          onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
+                        />
+                      </div>
+                    </>
+                  )}
+                  <div className="field">
+                    <label htmlFor="r-radius-secret">
+                      RADIUS Shared Secret{' '}
+                      {editing?.hasRadiusSecret
+                        ? '(leave blank to keep existing)'
+                        : form.driver === 'radius'
+                          ? '(required, write-only)'
+                          : '(optional, write-only)'}
+                    </label>
+                    <input
+                      id="r-radius-secret"
+                      type="password"
+                      autoComplete="new-password"
+                      required={form.driver === 'radius' && !editing?.hasRadiusSecret}
+                      placeholder={
+                        editing?.hasRadiusSecret
+                          ? '•••••••• (unchanged)'
+                          : 'Enter RADIUS / CoA shared secret'
+                      }
+                      value={form.radiusSecret}
+                      onChange={(e) => setForm((f) => ({ ...f, radiusSecret: e.target.value }))}
+                    />
+                    <span className="field-hint">Stored AES-256-GCM encrypted and synced to FreeRADIUS <code>nas</code>. Never displayed back.</span>
+                  </div>
+                </div>
+              </div>
+
+              {form.driver === 'mikrotik' && (
+                <label className="toggle-card" htmlFor="r-tls">
+                  <div>
+                    <strong>Use API-SSL (TLS)</strong>
+                    <p>Recommended for production MikroTik links (port 8729).</p>
+                  </div>
+                  <input
+                    id="r-tls"
+                    type="checkbox"
+                    className="toggle-input"
+                    checked={form.useTls}
+                    onChange={(e) => setForm((f) => ({ ...f, useTls: e.target.checked }))}
+                  />
+                </label>
+              )}
+
+              <label className="toggle-card" htmlFor="r-active">
                 <div>
-                  <strong>Use API-SSL (TLS)</strong>
-                  <p>Recommended for production MikroTik links (port 8729).</p>
+                  <strong>Router Active</strong>
+                  <p>
+                    Deactivating stops polling and removes this NAS from the FreeRADIUS{' '}
+                    <code>nas</code> table automatically.
+                  </p>
                 </div>
                 <input
-                  id="r-tls"
+                  id="r-active"
                   type="checkbox"
                   className="toggle-input"
-                  checked={form.useTls}
-                  onChange={(e) => setForm((f) => ({ ...f, useTls: e.target.checked }))}
+                  checked={form.isActive}
+                  onChange={(e) => setForm((f) => ({ ...f, isActive: e.target.checked }))}
                 />
               </label>
 

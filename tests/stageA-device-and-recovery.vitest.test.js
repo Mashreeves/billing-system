@@ -568,7 +568,7 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
       maxDevices: 1,
     });
 
-    // 1. Same MAC recovers directly via phone number (no switch consumed)
+    // 1. Bare phone + same MAC returns CONNECTED status WITHOUT plaintext routerLogin or portal cookie
     const sameRes = await fetch(`${baseUrl}/api/portal/recover`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -577,7 +577,28 @@ describe('Stage A (R1 + R2): Single-Device Binding, Auto-Detection, Recovery, SM
     const sameBody = await sameRes.json();
     expect(sameRes.status).toBe(200);
     expect(sameBody.data.outcome).toBe('CONNECTED');
-    expect(sameBody.data.routerLogin.username).toBe('wf_switch_u1');
+    expect(sameBody.data.hasRouterLogin).toBe(true);
+    expect(sameBody.data.verificationRequiredForRouterLogin).toBe(true);
+    expect(sameBody.data.routerLogin).toBeUndefined();
+    const barePhoneCookie = (sameRes.headers.getSetCookie?.() || []).find((c) =>
+      c.startsWith('wifi_portal_access='),
+    );
+    expect(barePhoneCookie).toBeUndefined();
+
+    // 1b. Verified M-Pesa receipt + same MAC DOES return routerLogin and sets wifi_portal_access cookie
+    const receiptSameRes = await fetch(`${baseUrl}/api/portal/recover`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ identifier: 'qgrswitch1', mac: 'AA:BB:CC:DD:20:01' }),
+    });
+    const receiptSameBody = await receiptSameRes.json();
+    expect(receiptSameRes.status).toBe(200);
+    expect(receiptSameBody.data.outcome).toBe('CONNECTED');
+    expect(receiptSameBody.data.routerLogin.username).toBe('wf_switch_u1');
+    const receiptCookie = (receiptSameRes.headers.getSetCookie?.() || []).find((c) =>
+      c.startsWith('wifi_portal_access='),
+    );
+    expect(receiptCookie).toBeTruthy();
 
     // 2. Different MAC (or randomized phone MAC) is REFUSED with 409 SESSION_BOUND_TO_OTHER_DEVICE
     const otherRes = await fetch(`${baseUrl}/api/portal/recover`, {

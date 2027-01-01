@@ -176,7 +176,7 @@ export function OverviewPage() {
         <div>
           <h1>Overview</h1>
           <p className="muted">
-            Live revenue, M-Pesa conversion, online presence (within {data.onlineWindowSeconds}s), and queue health
+            Revenue, M-Pesa conversion, active presence ({data.onlineWindowSeconds}s window), and router health.
           </p>
         </div>
 
@@ -244,8 +244,7 @@ export function OverviewPage() {
 
       {isBrandNew && (
         <div className="alert alert-info" role="status">
-          Your billing system is live and ready. Real metrics, charts, and online presence will appear
-          automatically as customers pay on the captive portal.
+          No payments recorded yet. Metrics and active sessions appear automatically after the first customer checkout.
         </div>
       )}
 
@@ -254,7 +253,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Revenue Today</span>
-            <Banknote size={16} className="kpi-icon green" aria-hidden="true" />
+            <Banknote size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value accent-green">
             KES {kpis.revenueToday.current.toLocaleString()}
@@ -267,7 +266,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Revenue (7 Days)</span>
-            <Banknote size={16} className="kpi-icon blue" aria-hidden="true" />
+            <Banknote size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">KES {kpis.revenueWeek.current.toLocaleString()}</strong>
           <div className="kpi-foot">
@@ -278,7 +277,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Revenue (30 Days)</span>
-            <Banknote size={16} className="kpi-icon blue" aria-hidden="true" />
+            <Banknote size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">KES {kpis.revenueMonth.current.toLocaleString()}</strong>
           <div className="kpi-foot">
@@ -289,7 +288,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Paid &amp; Success Rate</span>
-            <CheckCircle2 size={16} className="kpi-icon green" aria-hidden="true" />
+            <CheckCircle2 size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">
             {kpis.successfulPayments.current.toLocaleString()}{' '}
@@ -304,7 +303,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Online Now</span>
-            <Radio size={16} className="kpi-icon green" aria-hidden="true" />
+            <Radio size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value accent-green">{kpis.onlineNow.toLocaleString()}</strong>
           <small className="muted">Active &amp; seen on router &le; 90s</small>
@@ -313,7 +312,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Paid But Offline</span>
-            <WifiOff size={16} className="kpi-icon amber" aria-hidden="true" />
+            <WifiOff size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value accent-amber">{kpis.paidButOffline.toLocaleString()}</strong>
           <small className="muted">Active time left, not on router</small>
@@ -322,7 +321,7 @@ export function OverviewPage() {
         <article className={`card kpi-card${kpis.paidButNotConnected > 0 ? ' card-alert-border' : ''}`}>
           <div className="kpi-head">
             <span className="kpi-label">Paid Not Connected</span>
-            <AlertTriangle size={16} className="kpi-icon red" aria-hidden="true" />
+            <AlertTriangle size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className={`kpi-value${kpis.paidButNotConnected > 0 ? ' accent-red' : ''}`}>
             {kpis.paidButNotConnected.toLocaleString()}
@@ -337,7 +336,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Total / New Users</span>
-            <Users size={16} className="kpi-icon blue" aria-hidden="true" />
+            <Users size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">
             {kpis.totalUsers.toLocaleString()}{' '}
@@ -351,7 +350,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Pending Payments</span>
-            <Clock size={16} className="kpi-icon amber" aria-hidden="true" />
+            <Clock size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value accent-amber">{kpis.pendingPayments.toLocaleString()}</strong>
           <small className="muted">Awaiting M-Pesa PIN / callback</small>
@@ -360,7 +359,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Routers Online</span>
-            <RouterIcon size={16} className="kpi-icon green" aria-hidden="true" />
+            <RouterIcon size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">
             <span className={kpis.routersOnline.online > 0 ? 'accent-green' : 'accent-red'}>
@@ -376,7 +375,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">ARPU (Period)</span>
-            <Banknote size={16} className="kpi-icon green" aria-hidden="true" />
+            <Banknote size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">KES {kpis.arpuKes.current.toLocaleString()}</strong>
           <div className="kpi-foot">
@@ -387,7 +386,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Avg Session Length</span>
-            <Activity size={16} className="kpi-icon blue" aria-hidden="true" />
+            <Activity size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">{kpis.avgSessionMinutes.current} min</strong>
           <small className="muted">
@@ -407,7 +406,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Codes Issued Today</span>
-            <Ticket size={16} className="kpi-icon green" aria-hidden="true" />
+            <Ticket size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">{voucherKpis.issuedToday.toLocaleString()}</strong>
           <small className="muted">
@@ -419,7 +418,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Active Codes</span>
-            <CheckCircle2 size={16} className="kpi-icon blue" aria-hidden="true" />
+            <CheckCircle2 size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value accent-green">{voucherKpis.activeCodes.toLocaleString()}</strong>
           <small className="muted">{voucherKpis.unusedBatchCodes} unused batch codes</small>
@@ -428,7 +427,7 @@ export function OverviewPage() {
         <article className="card kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">Codes Expired Today</span>
-            <Clock size={16} className="kpi-icon amber" aria-hidden="true" />
+            <Clock size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className="kpi-value">{voucherKpis.expiredToday.toLocaleString()}</strong>
           <small className="muted">Ended automatically on expiry</small>
@@ -437,7 +436,7 @@ export function OverviewPage() {
         <article className={`card kpi-card${voucherKpis.lockouts24h > 0 ? ' card-alert-border' : ''}`}>
           <div className="kpi-head">
             <span className="kpi-label">Failed Redemptions &amp; Lockouts</span>
-            <ShieldAlert size={16} className="kpi-icon red" aria-hidden="true" />
+            <ShieldAlert size={16} strokeWidth={1.75} className="kpi-icon" aria-hidden="true" />
           </div>
           <strong className={`kpi-value${voucherKpis.lockouts24h > 0 ? ' accent-red' : ''}`}>
             {voucherKpis.failedRedemptionsToday.toLocaleString()}{' '}

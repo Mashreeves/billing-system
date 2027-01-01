@@ -128,6 +128,14 @@ export const publicRateLimiter = createRateLimiter({
   message: 'Too many requests from this client, please try again shortly.',
 });
 
+// High-ceiling limiter for read-only catalog/config endpoints shared behind hotspot NAT gateways.
+export const catalogReadRateLimiter = createRateLimiter({
+  prefix: 'rl:catalog-read:',
+  windowMs: config.rateLimit.catalogReadWindowMs,
+  max: config.rateLimit.catalogReadMaxRequests,
+  message: 'Too many catalog requests from this network, please try again shortly.',
+});
+
 // Independent per-IP limiter on POST /api/payments/stk-push (blocks single-IP flooding).
 export const stkPushIpRateLimiter = createRateLimiter({
   prefix: 'rl:stk-ip:',

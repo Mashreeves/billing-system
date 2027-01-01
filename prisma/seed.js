@@ -124,6 +124,7 @@ async function main() {
         name: 'System Administrator',
         role: AdminRole.OWNER,
         isActive: true,
+        mustChangePassword: true,
       },
     });
 
